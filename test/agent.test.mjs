@@ -53,6 +53,249 @@ describe('knowing who is asking', () => {
     assert.doesNotThrow(() => findAgentProcess(1));
     assert.doesNotThrow(() => findAgentProcess(999_999));
   });
+
+  test('antigravity identifies from ANTIGRAVITY_CONVERSATION_ID and resolves long-lived agy pid', () => {
+    const procs = {
+      10: { pid: 10, name: 'zsh', command: '/bin/zsh -c ayna', parent: 100 },
+      100: { pid: 100, name: 'agy', command: 'agy', parent: 1 },
+    };
+    const id = identify({
+      env: { ANTIGRAVITY_CONVERSATION_ID: 'conv-42', ANTIGRAVITY_AGENT: '1' },
+      ppid: 10,
+      describe: (p) => procs[p] ?? null,
+    });
+    assert.equal(id.tool, 'antigravity');
+    assert.equal(id.agentId, 'antigravity:conv-42');
+    assert.equal(id.agentPid, 100);
+    assert.equal(id.how, 'env:ANTIGRAVITY_CONVERSATION_ID');
+  });
+
+  test('marker fallback covers CLAUDECODE=1 and ANTIGRAVITY_AGENT=1, while ignoring disabled values', () => {
+    const claude = identify({
+      env: { CLAUDECODE: '1' },
+      ppid: 10,
+      describe: (p) => (p === 10 ? { pid: 10, name: 'claude', command: 'claude', parent: 1 } : null),
+    });
+    assert.equal(claude.tool, 'claude');
+    assert.equal(claude.agentId, 'claude:pid-10');
+    assert.equal(claude.how, 'env:CLAUDECODE');
+
+    const agy = identify({ env: { ANTIGRAVITY_AGENT: '1' }, probeProcess: false, pid: 500 });
+    assert.equal(agy.tool, 'antigravity');
+    assert.equal(agy.how, 'env:ANTIGRAVITY_AGENT');
+
+    const disabled = identify({ env: { CLAUDECODE: '0', PUKU_CLI: 'false' }, probeProcess: false, pid: 501 });
+    assert.equal(disabled.how, 'none');
+
+    const unrecognized = identify({ env: { PUKU_CLI: 'no', ANTIGRAVITY_AGENT: 'no' }, probeProcess: false, pid: 502 });
+    assert.equal(unrecognized.how, 'none');
+    assert.equal(identify({ env: { PUKU_CLI: 'no' }, probeProcess: false, pid: 503 }).how, 'none');
+  });
+
+  test('multiple active markers prefer the nearest ancestor agent', () => {
+    const pukuInsideClaude = {
+      42: {
+        pid: 42,
+        name: 'node',
+        command: 'node /repo/node_modules/@puku/puku-cli/dist/cli.mjs --print',
+        parent: 41,
+      },
+      41: { pid: 41, name: 'claude', command: 'claude', parent: 1 },
+    };
+    const innerPuku = identify({
+      env: { CLAUDECODE: '1', PUKU_CLI: '1' },
+      ppid: 42,
+      describe: (p) => pukuInsideClaude[p] ?? null,
+    });
+    assert.equal(innerPuku.tool, 'puku');
+    assert.equal(innerPuku.agentId, 'puku:pid-42');
+    assert.equal(innerPuku.agentPid, 42);
+    assert.equal(innerPuku.how, 'env:PUKU_CLI');
+
+    const claudeInsidePuku = {
+      42: { pid: 42, name: 'claude', command: 'claude', parent: 41 },
+      41: {
+        pid: 41,
+        name: 'node',
+        command: 'node /repo/node_modules/@puku/puku-cli/dist/cli.mjs',
+        parent: 1,
+      },
+    };
+    const innerClaude = identify({
+      env: { CLAUDECODE: '1', PUKU_CLI: '1' },
+      ppid: 42,
+      describe: (p) => claudeInsidePuku[p] ?? null,
+    });
+    assert.equal(innerClaude.tool, 'claude');
+    assert.equal(innerClaude.agentId, 'claude:pid-42');
+    assert.equal(innerClaude.agentPid, 42);
+    assert.equal(innerClaude.how, 'env:CLAUDECODE');
+  });
+
+  test('explicit provider session id wins over an inherited parent marker', () => {
+    const id = identify({
+      env: { ANTIGRAVITY_AGENT: '1', CLAUDECODE: '1', PUKU_CLI: '1', CODEX_SESSION_ID: 'codex-nested-1' },
+      probeProcess: false,
+    });
+    assert.equal(id.tool, 'codex');
+    assert.equal(id.agentId, 'codex:codex-nested-1');
+    assert.equal(id.how, 'env:CODEX_SESSION_ID');
+  });
+
+  test('macOS truncated comm falls back to command executable for aider and full-path binaries', () => {
+    const procs = {
+      10: { pid: 10, name: 'zsh', command: '/bin/zsh -i -c ayna', parent: 20 },
+      20: {
+        pid: 20,
+        name: '.',
+        command: '/Users/mehboob/.local/share/uv/tools/aider-chat/bin/aider',
+        parent: 1,
+      },
+    };
+    const found = findAgentProcess(10, { describe: (p) => procs[p] ?? null });
+    assert.deepEqual(found, { tool: 'aider', pid: 20 });
+
+    const agy = findAgentProcess(5, {
+      steps: 1,
+      describe: () => ({ pid: 5, name: 'agy', command: 'agy', parent: 1 }),
+    });
+    assert.deepEqual(agy, { tool: 'antigravity', pid: 5 });
+
+    const prefixed = findAgentProcess(6, {
+      steps: 1,
+      describe: () => ({ pid: 6, name: 'antigravity-cli', command: 'antigravity-cli', parent: 1 }),
+    });
+    assert.deepEqual(prefixed, { tool: 'antigravity', pid: 6 });
+
+    const spaceExecutable = findAgentProcess(7, {
+      steps: 1,
+      describe: () => ({
+        pid: 7,
+        name: '.',
+        command: '/Users/Agent User/.local/share/uv/tools/aider-chat/bin/aider --yes',
+        parent: 1,
+      }),
+    });
+    assert.deepEqual(spaceExecutable, { tool: 'aider', pid: 7 });
+
+    const bareArgExecutable = findAgentProcess(8, {
+      steps: 1,
+      describe: () => ({ pid: 8, name: 'mytool', command: '/usr/local/bin/mytool docs/aider', parent: 1 }),
+    });
+    assert.equal(bareArgExecutable, null);
+  });
+
+  test('Node option values and relative wrapper entry points keep distinct roles', () => {
+    const puku = 'node_modules/@puku/puku-cli/dist/cli.mjs';
+    const cases = [
+      [`node --diagnostic-dir /tmp ${puku}`, 'puku'],
+      [`node --diagnostic-dir=/tmp ${puku} start`, 'puku'],
+      ['node --redirect-warnings review logs/aider -e console.log(1)', null],
+      ['node --redirect-warnings=/tmp/review.v1 logs/aider -e console.log(1)', null],
+      ['node --redirect-warnings review logs/aider.js -e console.log(1)', null],
+    ];
+    for (const [command, tool] of cases) {
+      const describe = () => ({ pid: 42, parent: 1, name: 'node', command });
+      assert.deepEqual(findAgentProcess(42, { describe }), tool && { tool, pid: 42 }, command);
+    }
+  });
+
+  test('wrapped CLIs match target script or python module and reject args, substrings, and eval', () => {
+    const hit = (command, name = 'node') =>
+      findAgentProcess(10, {
+        steps: 1,
+        describe: () => ({ pid: 10, name, command, parent: 1 }),
+      });
+
+    assert.deepEqual(hit('node /Users/me/.local/lib/node_modules/@google/gemini-cli/bundle/gemini.js'), {
+      tool: 'gemini',
+      pid: 10,
+    });
+    assert.deepEqual(hit('node /opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js'), {
+      tool: 'codex',
+      pid: 10,
+    });
+    assert.deepEqual(hit('node /Users/Agent User/node_modules/@puku/puku-cli/dist/cli.mjs'), {
+      tool: 'puku',
+      pid: 10,
+    });
+    assert.deepEqual(hit('/Users/Agent User/bin/node /Users/Agent User/node_modules/@puku/puku-cli/dist/cli.mjs --print'), {
+      tool: 'puku',
+      pid: 10,
+    });
+    assert.deepEqual(hit('node "/Users/Agent User/node_modules/@puku/puku-cli/dist/cli.mjs" --print'), {
+      tool: 'puku',
+      pid: 10,
+    });
+    assert.deepEqual(hit('node /Users/Agent User/bin/puku-cli start'), {
+      tool: 'puku',
+      pid: 10,
+    });
+    assert.deepEqual(hit('node -r dotenv/config /usr/local/bin/claude --print'), {
+      tool: 'claude',
+      pid: 10,
+    });
+    assert.deepEqual(hit('node -- /Users/Agent User/bin/claude --print'), {
+      tool: 'claude',
+      pid: 10,
+    });
+    assert.deepEqual(hit('node --inspect /usr/local/bin/claude'), {
+      tool: 'claude',
+      pid: 10,
+    });
+    assert.deepEqual(hit('node -r dotenv/config /usr/local/bin/claude -e'), {
+      tool: 'claude',
+      pid: 10,
+    });
+    assert.deepEqual(hit('node --redirect-warnings /tmp/w.log claude.js'), {
+      tool: 'claude',
+      pid: 10,
+    });
+    assert.deepEqual(hit('python3 /usr/local/bin/aider', 'python3'), { tool: 'aider', pid: 10 });
+    assert.deepEqual(hit('python -m aider --yes', 'python'), { tool: 'aider', pid: 10 });
+    assert.deepEqual(hit('python3 -maider --yes', 'python3'), { tool: 'aider', pid: 10 });
+    assert.deepEqual(hit('python3 -Wignore /usr/local/bin/aider', 'python3'), { tool: 'aider', pid: 10 });
+    assert.deepEqual(hit('python3 --check-hash-based-pycs never -m aider', 'python3'), { tool: 'aider', pid: 10 });
+
+    const pukuSpace = 'node /Users/Agent User/node_modules/@puku/puku-cli/dist/cli.mjs';
+    for (const ppid of [40, 41]) {
+      const id = identify({
+        env: { PUKU_CLI: '1' },
+        ppid,
+        describe: (pid) =>
+          pid === 42 ? { pid, parent: 1, name: 'node', command: pukuSpace } : { pid, parent: 42, name: 'sh', command: 'sh' },
+      });
+      assert.equal(id.tool, 'puku');
+      assert.equal(id.agentId, 'puku:pid-42');
+      assert.equal(id.agentPid, 42);
+    }
+
+    assert.equal(hit('node unrelated.js --label=puku-cli'), null);
+    assert.equal(hit('node /repo/bin/ayna.mjs --gemini'), null);
+    assert.equal(hit('node /Users/Agent User/unrelated.js /Users/Agent User/node_modules/@puku/puku-cli/dist/cli.mjs'), null);
+    assert.equal(hit('node /usr/local/bin/unrelated /repo/puku-cli'), null);
+    assert.equal(hit('node - aider'), null);
+    assert.equal(hit('node -- - aider'), null);
+    assert.equal(hit('node -e "console.log(\'cursor-agent\')"'), null);
+    assert.equal(hit('node -p "codex"'), null);
+    assert.equal(hit('node -pe "1+1" aider'), null);
+    assert.equal(hit('node --redirect-warnings aider -e \'console.log("inline program")\''), null);
+    assert.equal(hit('node --redirect-warnings=aider -e console.log(1)'), null);
+    assert.equal(hit('node --redirect-warnings /tmp/review logs/aider -e console.log("inline")'), null);
+    assert.equal(hit('node --redirect-warnings=/tmp/review logs/aider -e console.log("inline")'), null);
+    assert.equal(hit('node --redirect-warnings /tmp/my aider -e console.log("inline")'), null);
+    assert.equal(hit('node --redirect-warnings /tmp/review logs/aider /usr/local/bin/unrelated.js'), null);
+    assert.equal(hit('node --diagnostic-dir aider -e console.log(1)'), null);
+    assert.equal(hit('node --title puku-cli -e console.log(1)'), null);
+    assert.equal(hit('node --run aider'), null);
+    assert.equal(hit('python3 - aider', 'python3'), null);
+    assert.equal(hit('python3 -c "print(1)" aider', 'python3'), null);
+    assert.equal(hit('python3 -cprint(1) aider', 'python3'), null);
+    assert.equal(hit("python3 -uc'print(1)' aider", 'python3'), null);
+    assert.equal(hit('node /Users/claude/app/server.js'), null);
+    assert.equal(hit('node /repo/my-claude-helper/index.js'), null);
+    assert.deepEqual(hit("node /Users/O'Brien/bin/claude"), { tool: 'claude', pid: 10 });
+  });
 });
 
 describe('one agent keeps one session and one tab', () => {

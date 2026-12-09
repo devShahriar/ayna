@@ -11,13 +11,20 @@
 
   Usage: npm run setup [-- --uninstall]
 */
-import { symlink, mkdir, rm, lstat, readlink, chmod, readFile, writeFile } from 'node:fs/promises';
+import { symlink, mkdir, rm, lstat, readlink, realpath, chmod, readFile, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
+const BIN_PATH = path.join(ROOT, 'bin', 'ayna.mjs');
+const resolveReal = (p) => realpath(p).catch(() => null);
+let rootsPromise;
+const ownRealPaths = () =>
+  (rootsPromise ??= Promise.all([resolveReal(ROOT), resolveReal(BIN_PATH)]).then(
+    ([rootReal, binReal]) => [rootReal ?? ROOT, binReal ?? BIN_PATH],
+  ));
 /*
   Every host that reads SKILL.md gets a link.
 
@@ -51,13 +58,22 @@ const PUKU_CLI_SETTINGS = path.join(homedir(), '.puku-cli', 'settings.json');
 
 const uninstall = process.argv.includes('--uninstall');
 
-/** What is at `link`, if anything: a link of ours, someone else's, or nothing. */
-async function inspect(link) {
+/** What is at `linkPath`, if anything: a live link of ours, someone else's, or dangling. */
+async function inspect(linkPath) {
   try {
-    const st = await lstat(link);
+    const st = await lstat(linkPath);
     if (!st.isSymbolicLink()) return { exists: true, kind: 'not-a-link' };
-    const target = await readlink(link);
-    return { exists: true, kind: target === ROOT || target === path.join(ROOT, 'bin', 'ayna.mjs') ? 'ours' : 'other', target };
+    const target = await readlink(linkPath);
+    // Resolve live links via the filesystem so `dir-symlink/..` matches what the kernel follows.
+    const resolved = await resolveReal(linkPath);
+    if (!resolved) return { exists: true, kind: 'other', live: false, target };
+    const [rootReal, binReal] = await ownRealPaths();
+    return {
+      exists: true,
+      kind: resolved === rootReal || resolved === binReal ? 'ours' : 'other',
+      live: true,
+      target,
+    };
   } catch {
     return { exists: false };
   }
@@ -72,8 +88,7 @@ async function link(from, to, label) {
   if (found.exists && found.kind === 'other') {
     // A link to a checkout that has moved is not a choice worth preserving.
     // A link to a checkout that still exists is, even if it is not this one.
-    const target = path.isAbsolute(found.target) ? found.target : path.resolve(path.dirname(to), found.target);
-    if (existsSync(target)) {
+    if (found.live) {
       console.log(`  ! ${label}: ${to} points at ${found.target} — leaving it alone`);
       return false;
     }
@@ -178,7 +193,7 @@ async function main() {
   await cleanAynaHooks();
 
   console.log('');
-  console.log(`  Installed for: ${installed.join(', ')}`);
+  console.log(`  Installed for: ${installed.length ? installed.join(', ') : 'none (existing links left in place)'}`);
   console.log('  Start a new session, then try:  /ayna');
   if (installed.includes('Puku CLI')) {
     console.log(`  For the per-workflow commands:  puku-cli --plugin-dir ${ROOT}`);
