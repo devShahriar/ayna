@@ -14,7 +14,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { tempDir, fixtureSite } from './helpers.mjs';
+import { tempDir, fixtureSite, hasBrowser } from './helpers.mjs';
 
 const exec = promisify(execFile);
 const BIN = path.resolve(fileURLToPath(new URL('../bin/ayna.mjs', import.meta.url)));
@@ -443,3 +443,40 @@ const conf2 = (dir) =>
     path.join(dir, 'ayna.config.json'),
     JSON.stringify({ target: { name: 't', root: '.', port: 4199 }, viewports: [] }),
   );
+
+describe('cli: flow stays headless by default', { skip: !hasBrowser && 'AYNA_SKIP_BROWSER set' }, () => {
+  test('ayna flow runs headless even when loop.headless is false in config', async () => {
+    const { dir, dispose } = await tempDir();
+    try {
+      const site = path.join(dir, 'ui');
+      await mkdir(site, { recursive: true });
+      await writeFile(
+        path.join(site, 'index.html'),
+        '<!doctype html><body><p id="ua"></p><script>document.getElementById("ua").textContent = navigator.userAgent;</script></body>',
+      );
+      await writeFile(
+        path.join(dir, 'ayna.config.json'),
+        JSON.stringify({
+          target: { name: 't', root: 'ui', port: 4198 },
+          viewports: [{ name: 'desktop', width: 1000, height: 700 }],
+          loop: { headless: false },
+        }),
+      );
+      await writeFile(
+        path.join(dir, 'flow.json'),
+        JSON.stringify({
+          name: 'headless check',
+          start: '/',
+          steps: [{ do: 'expect', text: 'Headless' }],
+        }),
+      );
+
+      const res = await ayna(dir, ['flow', '--flow', 'flow.json', '--json']);
+      assert.equal(res.code, 0, res.stderr);
+      const out = JSON.parse(res.stdout);
+      assert.equal(out.completed, true);
+    } finally {
+      await dispose();
+    }
+  });
+});

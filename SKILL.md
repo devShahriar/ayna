@@ -296,8 +296,9 @@ node "${CLAUDE_PLUGIN_ROOT:-${PUKU_CLI_PLUGIN_ROOT:-$HOME/.claude/skills/ayna}}/
 ```
 
 Steps: `goto`, `click`, `type`, `press`, `hover`, `scroll`, `wait`, `expect`.
-Mark a step `"optional": true` if failing it should not stop the run. A flow reuses
-the saved profile, so anything behind a login starts signed in.
+Mark a step `"optional": true` if failing it should not stop the run. A flow runs
+headlessly at a fixed viewport by default (pass `--headed` or `--keep-open` to
+watch) and reuses the saved profile, so anything behind a login starts signed in.
 
 **Read every step image in order.** The filmstrip is the review; the numbers tell
 you where to look:

@@ -257,13 +257,17 @@ const SEES = (t) => {
 export async function runFlow({ browser, context: providedContext, baseUrl, flow, outDir, viewport }) {
   await mkdir(outDir, { recursive: true });
 
+  const targetViewport = flow.viewport ?? viewport ?? { width: 1440, height: 900 };
   const ownsContext = !providedContext;
   const context =
     providedContext ??
-    (await browser.newContext({ viewport: viewport ?? { width: 1440, height: 900 }, deviceScaleFactor: 1 }));
+    (await browser.newContext({ viewport: targetViewport, deviceScaleFactor: 1 }));
 
   await context.addInitScript(PROBE);
   const page = context.pages()[0] ?? (await context.newPage());
+  if (providedContext && page.viewportSize()) {
+    await page.setViewportSize(targetViewport).catch(() => {});
+  }
 
   const consoleErrors = [];
   const pageErrors = [];
