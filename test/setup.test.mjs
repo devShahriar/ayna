@@ -18,10 +18,16 @@ import { tempDir } from './helpers.mjs';
 const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const SETUP = path.join(ROOT, 'scripts', 'setup.mjs');
 
-function runSetup(home, args = []) {
+function setupEnv(home, overrides) {
+  const env = { ...process.env, HOME: home };
+  for (const key of ['CODEX_HOME', 'GROK_HOME', 'OPENCODE_CONFIG_DIR', 'XDG_CONFIG_HOME']) delete env[key];
+  return { ...env, ...overrides };
+}
+
+function runSetup(home, args = [], overrides = {}) {
   return spawnSync(process.execPath, [SETUP, ...args], {
     cwd: ROOT,
-    env: { ...process.env, HOME: home },
+    env: setupEnv(home, overrides),
     encoding: 'utf8',
   });
 }
@@ -35,6 +41,102 @@ async function linkedTo(link) {
 }
 
 describe('installing where each host actually looks', () => {
+  test('optional hosts install and uninstall only in existing skill roots', async () => {
+    const { dir, dispose } = await tempDir('ayna-setup-');
+    const roots = ['.agents', '.codex', '.grok', '.cursor', '.gemini/config', '.config/opencode'].map((name) => path.join(dir, name));
+    try {
+      await mkdir(path.join(dir, '.gemini'));
+      const empty = runSetup(dir);
+      assert.equal(empty.status, 0, empty.stderr);
+      for (const root of roots) {
+        assert.equal(existsSync(root), false);
+        await mkdir(root, { recursive: true });
+      }
+      const installed = runSetup(dir);
+      assert.equal(installed.status, 0, installed.stderr);
+      for (const root of roots) assert.equal(await linkedTo(path.join(root, 'skills', 'ayna')), ROOT);
+      const removed = runSetup(dir, ['--uninstall']);
+      assert.equal(removed.status, 0, removed.stderr);
+      for (const root of roots) assert.equal(await linkedTo(path.join(root, 'skills', 'ayna')), null);
+    } finally {
+      await dispose();
+    }
+  });
+
+  test('OpenCode uses explicit, XDG, then default config roots for setup and uninstall', async () => {
+    const { dir, dispose } = await tempDir('ayna-setup-');
+    const direct = path.join(dir, 'opencode custom');
+    const xdg = path.join(dir, 'xdg');
+    const roots = [direct, path.join(xdg, 'opencode'), path.join(dir, '.config', 'opencode')];
+    try {
+      for (const root of roots) await mkdir(root, { recursive: true });
+      for (const [overrides, selected] of [
+        [{ OPENCODE_CONFIG_DIR: direct, XDG_CONFIG_HOME: xdg }, roots[0]],
+        [{ OPENCODE_CONFIG_DIR: direct }, roots[0]],
+        [{ XDG_CONFIG_HOME: xdg }, roots[1]],
+        [{}, roots[2]],
+      ]) {
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const run = runSetup(dir, [], overrides);
+          assert.equal(run.status, 0, run.stderr);
+        }
+        for (const root of roots) {
+          assert.equal(await linkedTo(path.join(root, 'skills/ayna')), root === selected ? ROOT : null);
+        }
+        const removed = runSetup(dir, ['--uninstall'], overrides);
+        assert.equal(removed.status, 0, removed.stderr);
+        assert.equal(await linkedTo(path.join(selected, 'skills/ayna')), null);
+      }
+    } finally {
+      await dispose();
+    }
+  });
+
+  test('new hosts remove owned relative links and preserve a live foreign checkout', async () => {
+    const { dir, dispose } = await tempDir('ayna-setup-');
+    try {
+      const home = await realpath(dir);
+      const owned = path.join(home, '.gemini/config/skills/ayna');
+      const foreign = path.join(home, '.config/opencode/skills/ayna');
+      for (const link of [owned, foreign]) await mkdir(path.dirname(link), { recursive: true });
+      await symlink(path.relative(path.dirname(owned), ROOT), owned);
+      await symlink(home, foreign);
+      const removed = runSetup(home, ['--uninstall']);
+      assert.equal(removed.status, 0, removed.stderr);
+      assert.equal(await linkedTo(owned), null);
+      assert.equal(await linkedTo(foreign), home);
+      const installed = runSetup(home);
+      assert.equal(installed.status, 0, installed.stderr);
+      assert.equal(await linkedTo(owned), ROOT);
+      assert.equal(await linkedTo(foreign), home);
+    } finally {
+      await dispose();
+    }
+  });
+
+  test('Codex and Grok overrides select the same root for install and uninstall', async () => {
+    const { dir, dispose } = await tempDir('ayna-setup-');
+    const overrides = { CODEX_HOME: path.join(dir, 'custom codex'), GROK_HOME: path.join(dir, 'custom grok') };
+    const foreign = path.join(dir, '.codex', 'skills', 'ayna');
+    try {
+      await mkdir(path.dirname(foreign), { recursive: true });
+      await symlink(dir, foreign);
+      await mkdir(path.join(dir, '.grok'));
+      for (const root of Object.values(overrides)) await mkdir(root);
+      const installed = runSetup(dir, [], overrides);
+      assert.equal(installed.status, 0, installed.stderr);
+      for (const root of Object.values(overrides)) assert.equal(await linkedTo(path.join(root, 'skills', 'ayna')), ROOT);
+      assert.equal(await linkedTo(foreign), dir);
+      assert.equal(existsSync(path.join(dir, '.grok', 'skills')), false);
+      const removed = runSetup(dir, ['--uninstall'], overrides);
+      assert.equal(removed.status, 0, removed.stderr);
+      for (const root of Object.values(overrides)) assert.equal(await linkedTo(path.join(root, 'skills', 'ayna')), null);
+      assert.equal(await linkedTo(foreign), dir);
+    } finally {
+      await dispose();
+    }
+  });
+
   test('puku-cli gets its skill in ~/.puku-cli, not the editor directory', async () => {
     const { dir, dispose } = await tempDir('ayna-setup-');
     try {
@@ -212,7 +314,7 @@ describe('links a previous checkout left behind', () => {
 
       const run = spawnSync(process.execPath, [oursSetup], {
         cwd: ours,
-        env: { ...process.env, HOME: home },
+        env: setupEnv(home),
         encoding: 'utf8',
       });
       assert.equal(run.status, 0, run.stderr);
@@ -222,7 +324,7 @@ describe('links a previous checkout left behind', () => {
 
       const un = spawnSync(process.execPath, [oursSetup, '--uninstall'], {
         cwd: ours,
-        env: { ...process.env, HOME: home },
+        env: setupEnv(home),
         encoding: 'utf8',
       });
       assert.equal(un.status, 0, un.stderr);
@@ -237,7 +339,7 @@ describe('links a previous checkout left behind', () => {
 
       const repair = spawnSync(process.execPath, [oursSetup], {
         cwd: ours,
-        env: { ...process.env, HOME: home },
+        env: setupEnv(home),
         encoding: 'utf8',
       });
       assert.equal(repair.status, 0, repair.stderr);

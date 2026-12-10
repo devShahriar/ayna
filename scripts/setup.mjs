@@ -12,7 +12,7 @@
   Usage: npm run setup [-- --uninstall]
 */
 import { symlink, mkdir, rm, lstat, readlink, realpath, chmod, readFile, writeFile } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -35,23 +35,18 @@ const ownRealPaths = () =>
   is only created when its config directory already exists, so this does not
   scatter empty folders for tools nobody has.
 */
+const home = homedir();
 const HOSTS = [
-  {
-    name: 'Claude Code',
-    config: path.join(homedir(), '.claude'),
-    skills: path.join(homedir(), '.claude', 'skills', 'ayna'),
-  },
-  {
-    name: 'Puku CLI',
-    config: path.join(homedir(), '.puku-cli'),
-    skills: path.join(homedir(), '.puku-cli', 'skills', 'ayna'),
-  },
-  {
-    name: 'Puku Editor',
-    config: path.join(homedir(), '.puku'),
-    skills: path.join(homedir(), '.puku', 'skills', 'ayna'),
-  },
-];
+  ['Claude Code', path.join(home, '.claude')],
+  ['Puku CLI', path.join(home, '.puku-cli')],
+  ['Puku Editor', path.join(home, '.puku')],
+  ['Shared agent skills', path.join(home, '.agents')],
+  ['Antigravity', path.join(home, '.gemini', 'config')],
+  ['OpenCode', process.env.OPENCODE_CONFIG_DIR || path.join(process.env.XDG_CONFIG_HOME || path.join(home, '.config'), 'opencode')],
+  ['Codex', process.env.CODEX_HOME || path.join(home, '.codex')],
+  ['Grok Build', process.env.GROK_HOME || path.join(home, '.grok')],
+  ['Cursor-compatible skills', path.join(home, '.cursor')],
+].map(([name, config]) => ({ name, config, skills: path.join(config, 'skills', 'ayna') }));
 const BIN_DIR = path.join(homedir(), '.local', 'bin');
 const BIN_LINK = path.join(BIN_DIR, 'ayna');
 const PUKU_CLI_SETTINGS = path.join(homedir(), '.puku-cli', 'settings.json');
@@ -181,7 +176,7 @@ async function main() {
   for (const host of HOSTS) {
     // The first host is the documented fallback path, so it is always created.
     // The others only when that tool is actually on this machine.
-    const present = host === HOSTS[0] || existsSync(host.config);
+    const present = host === HOSTS[0] || statSync(host.config, { throwIfNoEntry: false })?.isDirectory();
     if (!present) {
       console.log(`  · ${host.name}: not installed here — skipping`);
       continue;
@@ -200,7 +195,7 @@ async function main() {
   }
   if (!(process.env.PATH ?? '').split(':').includes(BIN_DIR)) {
     console.log('');
-    console.log(`  Note: ${BIN_DIR} is not on your PATH. Neither host needs it —`);
+    console.log(`  Note: ${BIN_DIR} is not on your PATH. The skill can run without it —`);
     console.log('  the skill uses the full path — but add it if you want to run `ayna` yourself:');
     console.log(`    export PATH="$HOME/.local/bin:$PATH"`);
   }

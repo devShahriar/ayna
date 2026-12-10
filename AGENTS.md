@@ -13,9 +13,20 @@ works in either. Claude Code also reads `commands/` as `/ayna:look`,
 `/ayna:review`, `/ayna:fix` and `/ayna:qa`. puku-cli gets those commands by
 loading the plugin for a session — `puku-cli --plugin-dir <checkout>` — from
 `.puku-plugin/plugin.json`; the plain skill has everything it needs without
-them. Every command resolves its own plugin root. Codex, Cursor, Gemini CLI,
-aider, Antigravity and anything else that reads `AGENTS.md` work from this file
-instead.
+them. Every command resolves its own plugin root. Agents that read `AGENTS.md` can also work from this file.
+
+Setup links the skill in each existing host directory below. Run setup and
+uninstall with the same environment when overriding a host directory.
+
+| Skill directory | Host |
+| --- | --- |
+| `~/.agents/skills/ayna` | Codex and Grok Build |
+| `${CODEX_HOME:-~/.codex}/skills/ayna` | Codex |
+| `${GROK_HOME:-~/.grok}/skills/ayna` | Grok Build |
+| `~/.gemini/config/skills/ayna` | Antigravity CLI |
+| `${OPENCODE_CONFIG_DIR}/skills/ayna` | OpenCode when its config directory is explicitly set |
+| `${XDG_CONFIG_HOME:-~/.config}/opencode/skills/ayna` | OpenCode otherwise |
+| `~/.cursor/skills/ayna` | Grok Build, including its Cursor-compatible launcher |
 
 ## Setup
 
@@ -32,6 +43,12 @@ If ayna is not on your PATH, run it as `node /path/to/ayna/bin/ayna.mjs`.
 ayna tracks one session and one browser tab per agent, so your commands share a
 window instead of opening a new one each time, and two agents working in the same
 project never take each other's tab.
+
+Grok Build uses `GROK_SESSION_ID`, including when its launcher also exports
+`CURSOR_CONVERSATION_ID`. Cursor sessions can use `CURSOR_CONVERSATION_ID`,
+`CURSOR_SESSION_ID` or `CURSOR_TRACE_ID`. OpenCode uses `OPENCODE_SESSION_ID`.
+When only `GROK_AGENT=1`, `CURSOR_AGENT=1`, or `OPENCODE=1` is available, Ayna looks for the
+corresponding provider process to reuse its session across commands.
 
 It recognises Claude Code (`CLAUDE_CODE_SESSION_ID`). puku-cli does not export a
 session id to tools in a normal install; it exports `PUKU_CLI=1`, so ayna uses
