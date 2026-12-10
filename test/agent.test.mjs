@@ -10,7 +10,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { identify, KNOWN_AGENTS, findAgentProcess } from '../src/agent.mjs';
@@ -41,6 +41,63 @@ describe('knowing who is asking', () => {
       assert.equal(id.tool, a.tool, `${a.env[0]} should mean ${a.tool}`);
       assert.equal(id.agentId, `${a.tool}:session-x`);
     }
+  });
+
+  test('Grok wins its dual-ID launch and existing Cursor and Codex IDs retain their identity', () => {
+    const cases = [
+      [{ GROK_SESSION_ID: 'g', CURSOR_CONVERSATION_ID: 'c' }, 'grok:g'],
+      [{ CURSOR_CONVERSATION_ID: 'c' }, 'cursor:c'],
+      [{ CURSOR_SESSION_ID: 's' }, 'cursor:s'],
+      [{ CURSOR_TRACE_ID: 't' }, 'cursor:t'],
+      [{ OPENCODE_SESSION_ID: 'o', GROK_AGENT: '1' }, 'opencode:o'],
+      [{ CODEX_THREAD_ID: 't' }, 'codex:t'],
+      [{ CODEX_SESSION_ID: 's' }, 'codex:s'],
+      [{ AYNA_SESSION: 'declared', GROK_SESSION_ID: 'g' }, 'declared'],
+    ];
+    for (const [env, agentId] of cases) {
+      assert.equal(identify({ env, probeProcess: false }).agentId, agentId);
+    }
+  });
+
+  test('Grok and OpenCode markers and processes use the provider PID', () => {
+    for (const [marker, tool, name, command] of [
+      ['GROK_AGENT', 'grok', 'grok', 'grok'],
+      ['GROK_AGENT', 'grok', 'node', 'node /opt/grok/xai-grok-agent-host.cjs'],
+      ['OPENCODE', 'opencode', 'node', 'node /opt/tools/bin/opencode.js serve'],
+      ['CURSOR_AGENT', 'cursor', 'cursor-agent', 'cursor-agent'],
+      ['OPENCODE', 'opencode', 'Ce', '/opt/homebrew/bin/opencode serve --service'],
+      ['OPENCODE', 'opencode', '.', '/opt/bin/opencode-pty daemon'],
+    ]) {
+      const describe = (pid) => pid === 41
+        ? { pid, parent: 42, name: 'sh', command: 'sh' }
+        : { pid, parent: 1, name, command };
+      for (const env of [{}, { [marker]: '1' }]) {
+        const id = identify({ env, ppid: 41, describe });
+        assert.equal(id.agentId, tool + ':pid-42');
+        assert.equal(id.how, env[marker] ? 'env:' + marker : 'process');
+      }
+      assert.equal(identify({ env: { [marker]: 'custom' }, probeProcess: false }).how, 'none');
+    }
+    for (const command of ['agent', 'agent-host', 'node unrelated.js xai-grok-agent-host.cjs', 'node unrelated.js opencode.js']) {
+      const describe = () => ({ pid: 42, parent: 1, name: command.split(' ')[0], command });
+      assert.equal(findAgentProcess(42, { describe }), null);
+    }
+  });
+
+  test('generic launcher identity requires provider evidence', () => {
+    for (const name of ['agent', 'agent-host']) {
+      const describe = (pid) => pid === 40
+        ? { pid, parent: 41, name: 'sh', command: 'sh' }
+        : { pid, parent: 1, name, command: name };
+      for (const [env, tool] of [[{ GROK_AGENT: '1' }, 'grok'], [{ CURSOR_AGENT: '1' }, 'cursor']]) {
+        assert.equal(identify({ env, ppid: 40, describe }).agentId, tool + ':pid-41');
+      }
+      const command = path.join(homedir(), '.grok', 'bin', name);
+      const found = findAgentProcess(41, { describe: pid => ({ pid, parent: 1, name, command }) });
+      assert.deepEqual(found, { tool: 'grok', pid: 41 });
+    }
+    const env = { CURSOR_AGENT: '1', GROK_AGENT: '1', GROK_SESSION_ID: 'g' };
+    assert.equal(identify({ env, probeProcess: false }).agentId, 'grok:g');
   });
 
   test('with nothing to go on it still answers, and says it is guessing', () => {
