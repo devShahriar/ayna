@@ -13,8 +13,9 @@ import { writeFile, readFile, mkdir } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import http from 'node:http';
 
-import { tempDir, fixtureSite } from './helpers.mjs';
+import { tempDir, fixtureSite, hasBrowser } from './helpers.mjs';
 
 const exec = promisify(execFile);
 const BIN = path.resolve(fileURLToPath(new URL('../bin/ayna.mjs', import.meta.url)));
@@ -443,3 +444,83 @@ const conf2 = (dir) =>
     path.join(dir, 'ayna.config.json'),
     JSON.stringify({ target: { name: 't', root: '.', port: 4199 }, viewports: [] }),
   );
+
+/*
+  A one-shot command must not open a window just because the project wants to
+  watch the loop (#34).
+
+  `loop.headless: false` used to reach `ayna flow`, `qa`, `audit` and the rest,
+  so a shell loop over the flows opened a Chrome window per flow that took focus
+  and closed again. The page reports what it runs in, so the test can tell a
+  headless run from a headed one without looking at the screen.
+*/
+describe('cli: flows run headless', { skip: !hasBrowser && 'AYNA_SKIP_BROWSER set' }, () => {
+  const PAGE = `<!doctype html><title>t</title><body><script>
+    document.body.textContent = (/Headless/.test(navigator.userAgent) ? 'HEADLESS' : 'HEADED') + ' w=' + innerWidth;
+  </script></body>`;
+
+  async function project({ flow }) {
+    const { dir, dispose } = await tempDir();
+    const srv = http.createServer((_, res) => res.end(PAGE));
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+    await writeFile(
+      path.join(dir, 'ayna.config.json'),
+      JSON.stringify({ target: { name: 't', root: '.' }, loop: { headless: false } }),
+    );
+    await writeFile(path.join(dir, 'flow.json'), JSON.stringify(flow));
+    return {
+      dir,
+      url: `http://127.0.0.1:${srv.address().port}/`,
+      dispose: async () => {
+        srv.close();
+        await dispose();
+      },
+    };
+  }
+
+  test('loop.headless: false does not make a flow open a window', async () => {
+    const p = await project({ flow: { name: 'mode', steps: [{ do: 'expect', text: 'HEADLESS' }] } });
+    try {
+      const res = await ayna(p.dir, ['flow', 'flow.json', '--url', p.url, '--fresh-profile']);
+      assert.equal(res.code, 0, res.stderr);
+      assert.match(res.stdout, /all 1 steps completed/, `the flow ran headed:\n${res.stdout}`);
+    } finally {
+      await p.dispose();
+    }
+  });
+
+  test("a flow runs at its own viewport, not the config's first one", async () => {
+    const p = await project({
+      flow: { name: 'phone', viewport: { width: 390, height: 844 }, steps: [{ do: 'expect', text: 'w=390' }] },
+    });
+    try {
+      const res = await ayna(p.dir, ['flow', 'flow.json', '--url', p.url, '--fresh-profile']);
+      assert.equal(res.code, 0, res.stderr);
+      assert.match(res.stdout, /all 1 steps completed/, `the flow ignored its viewport:\n${res.stdout}`);
+    } finally {
+      await p.dispose();
+    }
+  });
+
+  test('a flow whose step fails exits non-zero, so a script or CI can see it', async () => {
+    const p = await project({ flow: { name: 'fails', steps: [{ do: 'expect', text: 'NOT ON THE PAGE' }] } });
+    try {
+      const res = await ayna(p.dir, ['flow', 'flow.json', '--url', p.url, '--fresh-profile']);
+      assert.match(res.stdout, /stopped at step 1/);
+      assert.equal(res.code, 1, 'a failed flow exited 0');
+    } finally {
+      await p.dispose();
+    }
+  });
+
+  test('a viewport that is not two whole numbers is refused before running', async () => {
+    const p = await project({ flow: { name: 'bad', viewport: { width: '390' }, steps: [{ do: 'expect', text: 'x' }] } });
+    try {
+      const res = await ayna(p.dir, ['flow', 'flow.json', '--url', p.url, '--fresh-profile']);
+      assert.notEqual(res.code, 0);
+      assert.match(res.stdout + res.stderr, /`viewport` should be/);
+    } finally {
+      await p.dispose();
+    }
+  });
+});
