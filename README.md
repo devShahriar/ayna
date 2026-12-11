@@ -258,8 +258,12 @@ call, and reports `still-broken` rather than `applied` when a fix did not take. 
 never touches a `proposed` task: that status means *found by a tool, not permitted
 yet*.
 
-The brain is any command — `claude -p` by default, Cursor or anything else via
-`brains` in the config.
+`ayna work` defaults to `claude -p` and accepts any built-in or configured brain.
+`ayna loop` and `ayna critique` support Claude and Puku. Set
+`brains.<name>.cmd` in `ayna.config.json` to choose the executable. If omitted,
+Ayna checks `AYNA_CLAUDE_BIN` or `AYNA_PUKU_BIN` for the corresponding provider,
+then uses the built-in command. `ayna brains` checks the selected executable
+unless you set `brains.<name>.detect` to a separate command.
 
 ---
 

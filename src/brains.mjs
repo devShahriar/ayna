@@ -1,4 +1,4 @@
-import { access, constants } from 'node:fs/promises';
+import { access, constants, stat } from 'node:fs/promises';
 import path from 'node:path';
 
 /**
@@ -26,6 +26,7 @@ import path from 'node:path';
 export const BRAINS = {
   claude: {
     cmd: 'claude',
+    env: 'AYNA_CLAUDE_BIN',
     args: ['-p'],
     detect: 'claude',
     note: 'Claude Code, headless. The default, and the one ayna is tested against.',
@@ -50,6 +51,7 @@ export const BRAINS = {
   },
   puku: {
     cmd: 'puku-cli',
+    env: 'AYNA_PUKU_BIN',
     args: ['-p'],
     detect: 'puku-cli',
     note: "Puku CLI — the same shape as Claude Code: -p, --output-format json, --permission-mode. The binary is `puku-cli`; plain `puku` opens the editor.",
@@ -96,10 +98,24 @@ export async function available(cmd) {
 async function isExecutable(file) {
   try {
     await access(file, constants.X_OK);
-    return true;
+    return (await stat(file)).isFile();
   } catch {
     return false;
   }
+}
+
+// Keep a relative executable path stable across the version probe and turns with a different cwd.
+function executablePath(cmd, base = process.cwd()) {
+  return cmd?.includes('/') ? path.resolve(base, cmd) : cmd;
+}
+
+function brainSpec(cfg, name) {
+  const preset = BRAINS[name];
+  const configured = cfg?.brains?.[name];
+  const override = preset?.env ? process.env[preset.env] : undefined;
+  const cmd = executablePath(configured?.cmd, cfg?.rootDir) ?? executablePath(override) ?? preset?.cmd;
+  const detect = executablePath(configured?.detect, cfg?.rootDir) ?? cmd;
+  return { ...preset, ...configured, cmd, detect };
 }
 
 /** Every brain, with whether this machine actually has it. */
@@ -109,14 +125,14 @@ export async function surveyBrains(cfg = {}) {
 
   const rows = [];
   for (const name of names) {
-    const spec = { ...(BRAINS[name] ?? {}), ...(configured[name] ?? {}) };
+    const spec = brainSpec(cfg, name);
     rows.push({
       name,
       cmd: spec.cmd ?? name,
       args: spec.args ?? [],
       note: spec.note ?? 'from ayna.config.json',
       custom: Boolean(configured[name]),
-      installed: await available(spec.detect ?? spec.cmd ?? name),
+      installed: await available(spec.detect),
     });
   }
   return rows.sort((a, b) => Number(b.installed) - Number(a.installed) || a.name.localeCompare(b.name));
@@ -130,7 +146,7 @@ export async function surveyBrains(cfg = {}) {
  */
 export function resolveBrain(cfg, name) {
   const chosen = name ?? cfg?.brain ?? 'claude';
-  const spec = { ...(BRAINS[chosen] ?? {}), ...((cfg?.brains ?? {})[chosen] ?? {}) };
+  const spec = brainSpec(cfg, chosen);
 
   if (!spec.cmd) {
     if (EDITORS[chosen]) {

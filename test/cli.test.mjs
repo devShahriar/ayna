@@ -14,7 +14,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { tempDir, fixtureSite } from './helpers.mjs';
+import { tempDir, fixtureSite, hasBrowser } from './helpers.mjs';
 
 const exec = promisify(execFile);
 const BIN = path.resolve(fileURLToPath(new URL('../bin/ayna.mjs', import.meta.url)));
@@ -443,3 +443,70 @@ const conf2 = (dir) =>
     path.join(dir, 'ayna.config.json'),
     JSON.stringify({ target: { name: 't', root: '.', port: 4199 }, viewports: [] }),
   );
+
+describe('CLI brain selection', () => {
+  for (const command of ['loop', 'critique']) {
+    test(`${command} rejects unsupported brains before running any provider`, async (t) => {
+      const { dir, dispose } = await tempDir();
+      t.after(dispose);
+      const cmd = path.join(dir, 'provider');
+      await writeFile(cmd, '#!/bin/sh\necho called >> calls\nexit 1\n', { mode: 0o755 });
+      const cfg = { brain: 'custom', brains: { codex: { cmd }, custom: { cmd } } };
+      await writeFile(path.join(dir, 'ayna.config.json'), JSON.stringify(cfg));
+      for (const [name, flags] of [['codex', ['--brain', 'codex']], ['custom', []]]) {
+        const res = await ayna(dir, [command, ...flags], { AYNA_CLAUDE_BIN: cmd, AYNA_PUKU_BIN: cmd });
+        assert.equal(res.code, 1);
+        assert.match(res.stderr + res.stdout, new RegExp(`${command} supports claude and puku.*ayna work --brain ${name}`));
+        assert.equal(existsSync(path.join(dir, 'calls')), false);
+      }
+    });
+  }
+});
+
+test('loop and critique send every turn to the configured CLI', { skip: !hasBrowser }, async (t) => {
+  const { dir, dispose } = await tempDir();
+  t.after(dispose);
+  await fixtureSite(path.join(dir, 'site'));
+  const cmd = path.join(dir, 'chosen');
+  const cfg = {
+    target: { root: 'site', port: 0 },
+    brains: { claude: { cmd }, puku: { cmd } },
+    viewports: [{ name: 'desktop', width: 800, height: 600 }],
+  };
+  await writeFile(path.join(dir, 'ayna.config.json'), JSON.stringify(cfg));
+  await writeFile(cmd, `#!${process.execPath}
+    const fs = require('node:fs');
+    const args = process.argv.slice(2);
+    if (args[0] === '--version') {
+      fs.appendFileSync('calls', '--version\\n');
+      console.log('stub 1.0');
+    } else {
+      const prompt = fs.readFileSync(0, 'utf8') || args.at(-1);
+      fs.appendFileSync('calls', prompt.split('\\n')[0] + '\\n');
+      let result;
+      if (prompt.startsWith('You are the implementer')) {
+        fs.appendFileSync('site/styles.css', '.title { font-size: 36px }');
+        result = 'Updated the heading.';
+      } else if (prompt.startsWith('You are the verifier')) {
+        result = { improved: true, regressions: [], notes: 'Updated.' };
+      } else {
+        result = { score: 5, verdict: 'Small heading', issues: [{ area: 'heading', severity: 'minor' }] };
+      }
+      console.log(JSON.stringify({ result }));
+    }
+  `, { mode: 0o755 });
+
+  const missing = path.join(dir, 'wrong executable');
+  const env = { AYNA_CLAUDE_BIN: missing, AYNA_PUKU_BIN: missing };
+  for (const [command, brain, expected] of [
+    ['loop', 'claude', ['--version', 'design critic', 'implementer', 'verifier']],
+    ['critique', 'puku', ['--version', 'design critic']],
+  ]) {
+    await writeFile(path.join(dir, 'calls'), '');
+    const res = await ayna(dir, [command, '--brain', brain, '--iterations', '1'], env);
+    assert.equal(res.code, 0, res.stdout + res.stderr);
+    const calls = (await readFile(path.join(dir, 'calls'), 'utf8')).trim().split('\n');
+    assert.equal(calls.length, expected.length, res.stdout + res.stderr);
+    expected.forEach((role, i) => assert.ok(calls[i].includes(role), calls[i]));
+  }
+});

@@ -4,8 +4,7 @@ import path from 'node:path';
 
 import { startTarget } from './target.mjs';
 import { openBrowser, captureRoutes } from './browser.mjs';
-import { runAgent, ensureAgent } from './brain.mjs';
-import { resolveBrain } from './brains.mjs';
+import { runAgent, ensureAgent, resolveStructuredBrain } from './brain.mjs';
 import { snapshot, restore, changedFiles } from './snapshot.mjs';
 import { CRITIQUE_SCHEMA, VERIFY_SCHEMA, critiquePrompt, improvePrompt, verifyPrompt } from './prompts.mjs';
 import { writeReport } from './report.mjs';
@@ -22,7 +21,7 @@ function scoreColor(score) {
 
 /** The brain a loop will drive: explicit flag, then config, then Claude. */
 export function loopBrain(cfg, requested) {
-  return resolveBrain(cfg, requested);
+  return resolveStructuredBrain(cfg, requested, 'loop');
 }
 
 export async function runLoop(cfg, { iterations, model, headless, open, brain } = {}) {
@@ -31,9 +30,9 @@ export async function runLoop(cfg, { iterations, model, headless, open, brain } 
   const headless_ = headless ?? cfg.loop.headless;
   const brain_ = loopBrain(cfg, brain);
 
-  const probe = await ensureAgent(brain_.name);
+  const probe = await ensureAgent(brain_);
   if (!probe.ok) {
-    throw new Error(`the \`${brain_.cmd}\` CLI was not found on PATH — ayna uses it as its brain`);
+    throw new Error(`version check failed for \`${brain_.cmd} --version\``);
   }
 
   const runId = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
@@ -81,7 +80,7 @@ export async function runLoop(cfg, { iterations, model, headless, open, brain } 
         // 2. Critique what the screenshots show.
         step('critique', 'asking the design critic what is wrong');
         const critiqueRun = await runAgent({
-          agent: brain_.name,
+          agent: brain_,
           prompt: critiquePrompt({ cfg, capture: before, iteration: i }),
           cwd: cfg.rootDir,
           tools: READ_TOOLS,
@@ -122,7 +121,7 @@ export async function runLoop(cfg, { iterations, model, headless, open, brain } 
 
         step('improve', `applying ${critique.issues.length} fix(es)`);
         const improveRun = await runAgent({
-          agent: brain_.name,
+          agent: brain_,
           prompt: improvePrompt({ cfg, capture: before, critique, iteration: i }),
           cwd: cfg.rootDir,
           tools: EDIT_TOOLS,
@@ -212,7 +211,7 @@ export async function runLoop(cfg, { iterations, model, headless, open, brain } 
         if (cfg.loop.verify && !reverted) {
           step('verify', 'comparing before and after');
           const verifyRun = await runAgent({
-            agent: brain_.name,
+            agent: brain_,
             prompt: verifyPrompt({ before, after, critique }),
             cwd: cfg.rootDir,
             tools: READ_TOOLS,

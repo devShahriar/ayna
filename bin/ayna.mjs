@@ -10,8 +10,7 @@ import { loadConfig, writeConfig } from '../src/config.mjs';
 import { serveStatic } from '../src/server.mjs';
 import { startTarget } from '../src/target.mjs';
 import { openBrowser, capture, captureRoutes, openPersistentContext, gotoSettled } from '../src/browser.mjs';
-import { runAgent, ensureAgent } from '../src/brain.mjs';
-import { resolveBrain } from '../src/brains.mjs';
+import { runAgent, ensureAgent, resolveStructuredBrain } from '../src/brain.mjs';
 import { CRITIQUE_SCHEMA, critiquePrompt } from '../src/prompts.mjs';
 import { runLoop } from '../src/loop.mjs';
 import { snapshot, restore } from '../src/snapshot.mjs';
@@ -1888,9 +1887,9 @@ async function main() {
     }
 
     case 'critique': {
-      const brain = resolveBrain(cfg, values.brain);
-      const probe = await ensureAgent(brain.name);
-      if (!probe.ok) throw new Error(`the \`${brain.cmd}\` CLI was not found on PATH`);
+      const brain = resolveStructuredBrain(cfg, values.brain, 'critique');
+      const probe = await ensureAgent(brain);
+      if (!probe.ok) throw new Error(`version check failed for \`${brain.cmd} --version\``);
 
       const { browser, url, close, outDir } = await prepare(cfg, 'critique');
       step('look', `screenshotting ${routes.length} route(s)`);
@@ -1908,7 +1907,7 @@ async function main() {
 
       step('critique', 'asking the design critic what is wrong');
       const run = await runAgent({
-        agent: brain.name,
+        agent: brain,
         prompt: critiquePrompt({ cfg, capture: cap, iteration: 1 }),
         cwd: cfg.rootDir,
         tools: ['Read', 'Glob', 'Grep'],
