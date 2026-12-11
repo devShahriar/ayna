@@ -258,7 +258,9 @@ call, and reports `still-broken` rather than `applied` when a fix did not take. 
 never touches a `proposed` task: that status means *found by a tool, not permitted
 yet*.
 
-`ayna work` defaults to `claude -p` and accepts any built-in or configured brain.
+`ayna work` defaults to `claude -p --permission-mode acceptEdits` and accepts any
+built-in or configured brain. The Puku worker uses the same arguments. Set
+`brains.<name>.args` to replace the worker's default arguments.
 `ayna loop` and `ayna critique` support Claude and Puku. Set
 `brains.<name>.cmd` in `ayna.config.json` to choose the executable. If omitted,
 Ayna checks `AYNA_CLAUDE_BIN` or `AYNA_PUKU_BIN` for the corresponding provider,

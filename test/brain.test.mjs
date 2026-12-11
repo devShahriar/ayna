@@ -109,6 +109,7 @@ for (const [provider, envVar] of [['claude', 'AYNA_CLAUDE_BIN'], ['puku', 'AYNA_
       ['config only', { cmd: configured }, undefined, configured, true],
       ['environment only', {}, fromEnv, fromEnv, true],
       ['both set', { cmd: configured }, fromEnv, configured, true],
+      ['custom worker arguments', { cmd: configured, args: ['--task'] }, undefined, configured, true],
       ['separate detector', { cmd: configured, detect: missing }, fromEnv, configured, false],
     ]) {
       await t.test(label, async () => {
@@ -132,7 +133,8 @@ for (const [provider, envVar] of [['claude', 'AYNA_CLAUDE_BIN'], ['puku', 'AYNA_
         assert.deepEqual(probe.args, ['--version']);
         assert.equal(turn.stdin, provider === 'claude' ? prompt : '');
         assert.equal(turn.args.includes(prompt), provider === 'puku');
-        assert.deepEqual(worker.args, ['-p', prompt]);
+        const expectedWorkerArgs = config.args ?? ['-p', '--permission-mode', 'acceptEdits'];
+        assert.deepEqual(worker.args, [...expectedWorkerArgs, prompt]);
       });
     }
 

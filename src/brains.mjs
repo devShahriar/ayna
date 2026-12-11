@@ -27,7 +27,7 @@ export const BRAINS = {
   claude: {
     cmd: 'claude',
     env: 'AYNA_CLAUDE_BIN',
-    args: ['-p'],
+    args: ['-p', '--permission-mode', 'acceptEdits'],
     detect: 'claude',
     note: 'Claude Code, headless. The default, and the one ayna is tested against.',
   },
@@ -52,7 +52,7 @@ export const BRAINS = {
   puku: {
     cmd: 'puku-cli',
     env: 'AYNA_PUKU_BIN',
-    args: ['-p'],
+    args: ['-p', '--permission-mode', 'acceptEdits'],
     detect: 'puku-cli',
     note: "Puku CLI — the same shape as Claude Code: -p, --output-format json, --permission-mode. The binary is `puku-cli`; plain `puku` opens the editor.",
   },
