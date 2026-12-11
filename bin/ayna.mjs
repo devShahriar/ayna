@@ -474,6 +474,7 @@ async function main() {
             profileDir,
             headless: headlessMode(cfg),
             viewport: cfg.viewports[0],
+            followWindow: false,
             browser: browserMode(cfg),
           })
         : null;
@@ -1549,12 +1550,14 @@ async function main() {
 
       const server = await startTarget(cfg);
       // Reuse the saved profile, so a flow behind a login starts signed in.
+      const flowViewport = flow.viewport ?? cfg.viewports[0];
       const profileDir = values['fresh-profile'] ? null : path.join(PROJECT, '.ayna', 'profile');
       const context = profileDir
         ? await openPersistentContext({
             profileDir,
             headless: headlessMode(cfg),
-            viewport: cfg.viewports[0],
+            viewport: flowViewport,
+            followWindow: false,
             browser: browserMode(cfg),
           })
         : null;
@@ -1566,7 +1569,7 @@ async function main() {
         baseUrl: server.url,
         flow,
         outDir,
-        viewport: cfg.viewports[0],
+        viewport: flowViewport,
       });
 
       if (values['keep-open']) {
@@ -1981,7 +1984,7 @@ async function main() {
       await runLoop(cfg, {
         iterations: values.iterations ? Number(values.iterations) : undefined,
         model: values.model,
-        headless: headlessMode(cfg),
+        headless: headlessMode(cfg, cfg.loop.headless),
         open: values.open,
         brain: values.brain,
       });
@@ -2198,10 +2201,10 @@ async function follow(statusFile, { settle = false } = {}) {
   }
 }
 
-/** `--headed` beats `--headless` beats the config default. */
-function headlessMode(cfg) {
+/** `--headed` beats `--headless` beats the default (headless, or `cfg.loop.headless` for `loop`). */
+function headlessMode(cfg, fallback = true) {
   if (values.headed || values['keep-open']) return false;
-  return values.headless ?? cfg.loop.headless;
+  return values.headless ?? fallback;
 }
 
 /**

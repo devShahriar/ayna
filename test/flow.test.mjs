@@ -223,6 +223,38 @@ describe('flow', { skip: !hasBrowser && 'AYNA_SKIP_BROWSER set' }, () => {
       await dispose();
     }
   });
+
+  test('honors flow.viewport even when a fixed-viewport context is provided', async () => {
+    const { dir, dispose } = await tempDir();
+    try {
+      const site = await appFixture(path.join(dir, 'site'));
+      const server = await serveStatic(site, 4907);
+      const context = await browser.newContext({ viewport: { width: 1200, height: 800 }, deviceScaleFactor: 1 });
+      try {
+        const record = await runFlow({
+          browser,
+          context,
+          baseUrl: server.url,
+          outDir: path.join(dir, 'out'),
+          viewport: { width: 1200, height: 800 },
+          flow: {
+            name: 'mobile viewport override',
+            start: '/',
+            viewport: { width: 390, height: 844 },
+            steps: [{ do: 'expect', text: 'Reports' }],
+          },
+        });
+        assert.equal(record.completed, true);
+        const page = context.pages()[0];
+        assert.deepEqual(page.viewportSize(), { width: 390, height: 844 });
+      } finally {
+        await context.close().catch(() => {});
+        await server.close();
+      }
+    } finally {
+      await dispose();
+    }
+  });
 });
 
 describe('qa', { skip: !hasBrowser && 'AYNA_SKIP_BROWSER set' }, () => {

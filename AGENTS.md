@@ -101,7 +101,7 @@ fragile. Write the flow from that — no guessing — then:
 
 ```bash
 ayna flow --check ayna-flows/pricing.json    # validates without a browser
-ayna flow --flow  ayna-flows/pricing.json    # runs it, screenshotting each step
+ayna flow --flow  ayna-flows/pricing.json    # runs headlessly, screenshotting each step (--headed to watch)
 ayna qa                                      # every flow in ayna-flows/, exit 1 on failure
 ```
 

@@ -346,7 +346,8 @@ condition under which it is finished, and taste has none.
 | `ayna verify` | ask each open task whether it still applies |
 | `ayna work` | do the queue unattended |
 | `ayna taste --propose` | design anti-patterns, if impeccable is installed |
-| `ayna qa` | run every flow in `ayna-flows/`; exit 1 on failure |
+| `ayna flow --flow steps.json` | drive a flow and screenshot every step (headless by default; `--headed` to watch) |
+| `ayna qa` | run every flow in `ayna-flows/`; exit 1 on failure (headless by default; `--headed` to watch) |
 | `ayna login` | open the app so you sign in — ayna never types credentials |
 | `ayna watchd start` | background bookkeeping |
 | `ayna clean --keep 3` | drop old runs; tasks, database and login profile are kept |
@@ -369,7 +370,7 @@ condition under which it is finished, and taste has none.
 }
 ```
 
-Anything unset keeps its default, so changing one accent is one line. **Text on
+Anything unset keeps its default, so changing one accent is one line. Measurement and flow commands (`shot`, `audit`, `flow`, `qa`, `design`, `verify`) always default to headless so they never steal focus mid-session (`--headed` or `--keep-open` opts in); `loop.headless` applies only to `ayna loop`. **Text on
 your colours is computed, not assumed** — white on `#ccfe05` measures 1.18:1, so a
 theme could otherwise apply "successfully" and leave every button unreadable.
 
