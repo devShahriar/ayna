@@ -116,6 +116,12 @@ export function validateFlow(flow, { name = 'flow' } = {}) {
   if (flow.start && !String(flow.start).startsWith('/') && !/^https?:/.test(flow.start)) {
     errors.push('`start` should be a route like "/pricing", or a full URL');
   }
+  if (flow.viewport !== undefined) {
+    const { width, height } = flow.viewport ?? {};
+    if (!(Number.isInteger(width) && width > 0 && Number.isInteger(height) && height > 0)) {
+      errors.push('`viewport` should be { "width": 390, "height": 844 } — whole numbers of pixels');
+    }
+  }
   if (!Array.isArray(flow.steps)) return { ok: false, errors: [...errors, '`steps` must be an array'], warnings };
   if (!flow.steps.length) errors.push('`steps` is empty — a flow with no steps proves nothing');
 

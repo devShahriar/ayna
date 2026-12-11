@@ -1581,6 +1581,10 @@ async function main() {
       else await browser.close().catch(() => {});
       await server.close().catch(() => {});
 
+      // A failed flow has to fail the shell too, or a script or CI step running
+      // it carries on as if it passed.
+      if (!record.completed) process.exitCode = 1;
+
       if (values.json) {
         console.log(JSON.stringify({ ...record, hint: 'Read every step image in order — the filmstrip is the review.' }, null, 2));
         return;
@@ -1981,7 +1985,7 @@ async function main() {
       await runLoop(cfg, {
         iterations: values.iterations ? Number(values.iterations) : undefined,
         model: values.model,
-        headless: headlessMode(cfg),
+        headless: headlessMode(cfg, 'loop'),
         open: values.open,
         brain: values.brain,
       });
@@ -2198,10 +2202,16 @@ async function follow(statusFile, { settle = false } = {}) {
   }
 }
 
-/** `--headed` beats `--headless` beats the config default. */
-function headlessMode(cfg) {
+/**
+ * `--headed` beats `--headless` beats the default.
+ *
+ * Only the watched loop reads `loop.headless`. The one-shot commands (flow, qa,
+ * audit, shot, ...) used to read it too, so a project that wanted to watch the
+ * loop got a window per flow that took focus and closed again (#34).
+ */
+function headlessMode(cfg, kind) {
   if (values.headed || values['keep-open']) return false;
-  return values.headless ?? cfg.loop.headless;
+  return values.headless ?? (kind === 'loop' ? cfg.loop.headless : true);
 }
 
 /**
