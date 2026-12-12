@@ -8,7 +8,7 @@
 */
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFile, chmod } from 'node:fs/promises';
+import { writeFile, readFile, chmod } from 'node:fs/promises';
 import path from 'node:path';
 
 import { work, brainFor, promptFor, runBrain } from '../src/worker.mjs';
@@ -182,7 +182,7 @@ describe('the worker', () => {
     const cfg = { brain: 'cursor', brains: { cursor: { cmd: 'cursor-agent', args: ['--headless'] } } };
     assert.deepEqual(brainFor(cfg), { name: 'cursor', cmd: 'cursor-agent', args: ['--headless'] });
     // Claude is the default and needs no config entry.
-    assert.equal(brainFor({}).cmd, 'claude');
+    assert.equal(brainFor({}).name, 'claude');
     assert.throws(() => brainFor({}, 'nobody'), /no brain called/);
   });
 
@@ -202,4 +202,21 @@ describe('the worker', () => {
     }
     assert.match(prompt, /Keep the copy/);
   });
+});
+
+test('work launches Codex and configured custom brains with their selected arguments', async (t) => {
+  const { dir, dispose } = await tempDir();
+  t.after(dispose);
+  const cmd = path.join(dir, 'worker');
+  await writeFile(cmd, '#!/bin/sh\necho "$1" > args\necho "$2" >> args\n', { mode: 0o755 });
+  const cfg = { brains: { codex: { cmd }, custom: { cmd, args: ['--task'] } } };
+  const store = await openStore(dir);
+  for (const [name, arg] of [['codex', 'exec'], ['custom', '--task']]) {
+    await store.create({ comment: 'edit the file', status: 'open' });
+    const result = await work({ projectDir: dir, brain: brainFor(cfg, name) });
+    assert.equal(result.tasks[0].outcome, 'applied');
+    const args = await readFile(path.join(dir, 'args'), 'utf8');
+    assert.equal(args.split('\n')[0], arg);
+    assert.match(args, /What they said: edit the file/);
+  }
 });

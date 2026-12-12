@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { resolveBrain } from './brains.mjs';
 
 /*
   One headless turn from whichever CLI ayna is driving.
@@ -10,21 +11,26 @@ import { spawn } from 'node:child_process';
   sprinkled through callers.
 */
 
-const BINARIES = {
-  claude: () => process.env.AYNA_CLAUDE_BIN ?? 'claude',
-  puku: () => process.env.AYNA_PUKU_BIN ?? 'puku-cli',
-};
+const STRUCTURED_PROVIDERS = ['claude', 'puku'];
+
+// Internal callers pass their selection through. Direct callers may still supply a provider name.
+function structuredBrain(selection, command = 'the structured runner') {
+  const brain = typeof selection === 'string' ? resolveBrain({}, selection) : selection;
+  if (!STRUCTURED_PROVIDERS.includes(brain.name)) {
+    throw new Error(
+      `${command} supports ${STRUCTURED_PROVIDERS.join(' and ')}. Use \`ayna work --brain ${brain.name}\` for this brain.`,
+    );
+  }
+  return brain;
+}
+
+export function resolveStructuredBrain(cfg, requested, command) {
+  return structuredBrain(resolveBrain(cfg, requested), command);
+}
 
 /** The executable that does the headless work, never the editor wrapper. */
 export function agentCommand(agent = 'claude') {
-  const binary = BINARIES[agent];
-  if (!binary) {
-    throw new Error(
-      `unknown agent "${agent}" — structured turns support: ${Object.keys(BINARIES).join(', ')}. ` +
-        '`ayna work` accepts any brain; loop and critique need the Claude-shaped flags.',
-    );
-  }
-  return binary();
+  return structuredBrain(agent).cmd;
 }
 
 /**
@@ -52,7 +58,7 @@ export function agentArgs(agent = 'claude', { model, tools = ['Read', 'Glob', 'G
  * not in its help.
  */
 export function runAgent({
-  agent = 'claude',
+  agent: selection = 'claude',
   prompt,
   cwd,
   tools = ['Read', 'Glob', 'Grep'],
@@ -61,7 +67,7 @@ export function runAgent({
   timeoutMs = 15 * 60 * 1000,
   onStderr = null,
 }) {
-  const binary = agentCommand(agent);
+  const { name: agent, cmd: binary } = structuredBrain(selection);
   const args = agentArgs(agent, { model, tools, schema });
   const promptOnStdin = agent === 'claude';
 
