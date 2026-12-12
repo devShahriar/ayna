@@ -1,4 +1,4 @@
-import { access, constants } from 'node:fs/promises';
+import { accessSync, constants, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 
 /**
@@ -26,13 +26,32 @@ import path from 'node:path';
 export const BRAINS = {
   claude: {
     cmd: 'claude',
-    args: ['-p'],
+    env: 'AYNA_CLAUDE_BIN',
+    args: ['-p', '--permission-mode', 'acceptEdits'],
     detect: 'claude',
     note: 'Claude Code, headless. The default, and the one ayna is tested against.',
   },
+  antigravity: {
+    cmd: 'agy',
+    args: ['--mode', 'accept-edits', '-p'],
+    detect: 'agy',
+    note: 'Antigravity CLI. Worker edits verified with agy 1.5.29.',
+  },
+  opencode: {
+    cmd: 'opencode',
+    args: ['run'],
+    detect: 'opencode',
+    note: 'OpenCode CLI. Worker edits verified with opencode run on 2.4.5.',
+  },
+  grok: {
+    cmd: 'grok',
+    args: ['--permission-mode', 'acceptEdits', '--allow', 'Edit', '-p'],
+    detect: 'grok',
+    note: 'Grok Build. Worker edits verified with the unified Grok 2.0.15 CLI.',
+  },
   codex: {
     cmd: 'codex',
-    args: ['exec'],
+    args: ['exec', '--sandbox', 'workspace-write'],
     detect: 'codex',
     note: 'OpenAI Codex CLI. `codex exec` is its non-interactive mode.',
   },
@@ -50,7 +69,8 @@ export const BRAINS = {
   },
   puku: {
     cmd: 'puku-cli',
-    args: ['-p'],
+    env: 'AYNA_PUKU_BIN',
+    args: ['-p', '--permission-mode', 'acceptEdits'],
     detect: 'puku-cli',
     note: "Puku CLI — the same shape as Claude Code: -p, --output-format json, --permission-mode. The binary is `puku-cli`; plain `puku` opens the editor.",
   },
@@ -70,7 +90,6 @@ export const BRAINS = {
  * run the commands from inside it, and ayna tracks your session like any other.
  */
 export const EDITORS = {
-  antigravity: 'Antigravity — no documented headless prompt mode. Use ayna from its terminal.',
   cursor: 'the `cursor` binary opens the editor; the brain is `cursor-agent`.',
 };
 
@@ -82,24 +101,42 @@ export const EDITORS = {
  * a real hole, since the name being tested can come from a config file. And it
  * is no more accurate: this is the same lookup the shell would do.
  */
-export async function available(cmd) {
-  if (!cmd) return false;
-  // An explicit path is checked as given, not searched for.
-  if (cmd.includes('/')) return isExecutable(cmd);
-
-  for (const dir of (process.env.PATH ?? '').split(path.delimiter).filter(Boolean)) {
-    if (await isExecutable(path.join(dir, cmd))) return true;
+function findExecutable(cmd) {
+  if (!cmd) return;
+  const candidates = cmd.includes('/') ? [cmd] : (process.env.PATH ?? '')
+    .split(path.delimiter).filter(Boolean).map((dir) => path.join(dir, cmd));
+  for (const file of candidates) {
+    try {
+      accessSync(file, constants.X_OK);
+      if (statSync(file).isFile()) return realpathSync(file);
+    } catch {
+      // Continue searching PATH.
+    }
   }
-  return false;
 }
 
-async function isExecutable(file) {
-  try {
-    await access(file, constants.X_OK);
-    return true;
-  } catch {
-    return false;
+export async function available(cmd) {
+  return Boolean(findExecutable(cmd));
+}
+
+// Keep a relative executable path stable across the version probe and turns with a different cwd.
+function executablePath(cmd, base = process.cwd()) {
+  return cmd?.includes('/') ? path.resolve(base, cmd) : cmd;
+}
+
+function brainSpec(cfg, name) {
+  const preset = BRAINS[name];
+  const configured = cfg?.brains?.[name];
+  const override = preset?.env ? process.env[preset.env] : undefined;
+  const cmd = executablePath(configured?.cmd, cfg?.rootDir) ?? executablePath(override) ?? preset?.cmd;
+  const detect = executablePath(configured?.detect, cfg?.rootDir) ?? cmd;
+  let args = configured?.args ?? preset?.args;
+  if (name === 'cursor' && cmd === 'cursor-agent' && configured?.args == null) {
+    // The unified install exposes the same Grok executable under both names.
+    const cursor = findExecutable(cmd);
+    if (cursor && cursor === findExecutable('grok')) args = ['--allow', 'Edit', '-p'];
   }
+  return { ...preset, ...configured, cmd, detect, args };
 }
 
 /** Every brain, with whether this machine actually has it. */
@@ -109,14 +146,14 @@ export async function surveyBrains(cfg = {}) {
 
   const rows = [];
   for (const name of names) {
-    const spec = { ...(BRAINS[name] ?? {}), ...(configured[name] ?? {}) };
+    const spec = brainSpec(cfg, name);
     rows.push({
       name,
       cmd: spec.cmd ?? name,
       args: spec.args ?? [],
       note: spec.note ?? 'from ayna.config.json',
       custom: Boolean(configured[name]),
-      installed: await available(spec.detect ?? spec.cmd ?? name),
+      installed: await available(spec.detect),
     });
   }
   return rows.sort((a, b) => Number(b.installed) - Number(a.installed) || a.name.localeCompare(b.name));
@@ -130,7 +167,7 @@ export async function surveyBrains(cfg = {}) {
  */
 export function resolveBrain(cfg, name) {
   const chosen = name ?? cfg?.brain ?? 'claude';
-  const spec = { ...(BRAINS[chosen] ?? {}), ...((cfg?.brains ?? {})[chosen] ?? {}) };
+  const spec = brainSpec(cfg, chosen);
 
   if (!spec.cmd) {
     if (EDITORS[chosen]) {

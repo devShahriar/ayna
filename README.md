@@ -261,8 +261,55 @@ call, and reports `still-broken` rather than `applied` when a fix did not take. 
 never touches a `proposed` task: that status means *found by a tool, not permitted
 yet*.
 
-The brain is any command — `claude -p` by default, Cursor or anything else via
-`brains` in the config.
+`ayna work` defaults to `claude -p --permission-mode acceptEdits` and accepts any
+built-in or configured brain. The Puku worker uses the same arguments. Set
+`brains.<name>.args` to replace the worker's default arguments.
+`ayna loop` and `ayna critique` support Claude, Puku, Grok, OpenCode, and Antigravity. Grok reviews with
+its read tools enabled. OpenCode uses its plan agent and receives the captured
+images as attachments. Both use their CLI's default model unless you set
+`--model` or `loop.model`. Set
+`brains.<name>.cmd` in `ayna.config.json` to choose the executable. If omitted,
+Ayna checks `AYNA_CLAUDE_BIN` or `AYNA_PUKU_BIN` for the corresponding provider,
+then uses the built-in command. `ayna brains` checks the selected executable
+unless you set `brains.<name>.detect` to a separate command.
+
+Grok Build workers (`ayna work --brain grok`) pass an explicit Edit allow rule.
+Ayna also uses this rule for Cursor when `cursor-agent` and `grok` resolve to
+the same executable. Codex workers use `codex exec --sandbox workspace-write`.
+
+For unattended edits, use `ayna work --brain antigravity` (runs
+`agy --mode accept-edits -p`) or `ayna work --brain opencode` (runs
+`opencode run`). The one-file edit check passed with Antigravity 1.5.29 and
+OpenCode 2.4.5. Antigravity 1.5.27 denied a tool request in the same check.
+Use `ayna critique --brain antigravity` for a screenshot review. Ayna applies
+permissions for that invocation that deny file edits and terminal commands.
+With `ayna loop --brain antigravity`, the same restrictions apply during critique
+and verification. Only the improvement step uses `--mode accept-edits`.
+
+<details>
+<summary>Headless provider verification on macOS</summary>
+
+Grok 2.0.15 (unified), Antigravity 1.5.29 and OpenCode 2.4.5 each passed
+`work`, `critique` and a full `loop` iteration. Each reviewer read a code
+from a screenshot and the write check left the project file unchanged. Each
+loop edited the test site and returned a positive before-and-after verdict.
+
+Each worker command below received the same one-file task with stdin closed,
+exited with status 0 and changed only `marker.txt` from `before\n` to `after\n`.
+
+- Grok 2.0.15 used `grok --permission-mode acceptEdits --allow Edit -p`.
+- Antigravity 1.5.29 used `agy --mode accept-edits -p`.
+- OpenCode 2.4.5 used `opencode run`. Version 1.15.13 was observed on disk and remains unverified.
+- On the unified installation, `cursor-agent` and `grok` both resolved to
+  `agent-host-2.0.15-macos-aarch64`. Plain `cursor-agent -p` left the file
+  unchanged. `cursor-agent --allow Edit -p` made the edit.
+- Codex 0.175.0 used `codex exec --sandbox workspace-write`. Bare `codex exec`
+  reported that write approval failed and left the file unchanged.
+
+The Gemini 0.11.3 edit check is outstanding because its OAuth callback could
+not open a local listener in the test environment.
+
+</details>
 
 ---
 
