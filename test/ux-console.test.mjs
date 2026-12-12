@@ -187,7 +187,7 @@ describe('the console in the window', { skip: !hasBrowser && 'AYNA_SKIP_BROWSER 
       seen.push(await card((c) => c.lines.length));
 
       await page.click('[data-act=send]');
-      seen.push(await card((c) => c.title === 'Round 1'));
+      seen.push(await card((c) => c.title === 'Round 1' && c.pill === 'Waiting for Claude'));
       // With "claude working" showing, the fold stays on the title's line; the chips wrap below.
       await page.waitForSelector('.ayna-ov-agent', { timeout: 5000 });
       head = await page.evaluate(() => {
@@ -200,7 +200,7 @@ describe('the console in the window', { skip: !hasBrowser && 'AYNA_SKIP_BROWSER 
 
       await writeFile(path.join(dir, 'out', 'applied'), '1');
       await page.waitForFunction(() => document.querySelector('[data-act=close]') !== null, null, { timeout: 20000 });
-      seen.push(await card((c) => c.lines.includes('Claude: Finished') && c.lines.some((l) => l.startsWith('Ayna: '))));
+      seen.push(await card((c) => c.lines.includes('Agent: Finished') && c.lines.some((l) => l.startsWith('Ayna: '))));
 
       await page.evaluate(() => window.__aynaResolve(1, 'approved'));
       seen.push(await card((c) => c.pill === 'Approved'));
@@ -212,10 +212,10 @@ describe('the console in the window', { skip: !hasBrowser && 'AYNA_SKIP_BROWSER 
     // The note sits under its round from the start, not above a header drawn later.
     assert.deepEqual(drafting, { title: 'Next round', pill: 'Not sent yet', lines: ['You: make it bigger'], cards: 1 });
     assert.equal(sent.title, 'Round 1');
-    assert.equal(sent.pill, 'Claude is working');
+    assert.equal(sent.pill, 'Waiting for Claude');
     assert.equal(sent.cards, 1, 'sending turns the draft into the round, it does not add a second card');
     assert.equal(landed.pill, 'Your turn');
-    assert.ok(landed.lines.includes('Claude: Finished'), landed.lines.join(' | '));
+    assert.ok(landed.lines.includes('Agent: Finished'), landed.lines.join(' | '));
     assert.ok(landed.lines.some((l) => l.startsWith('Ayna: ')), 'the check is signed by Ayna, not by Claude');
     assert.equal(judged.pill, 'Approved');
     assert.equal(judged.lines.at(-1), 'You: Approved');

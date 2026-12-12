@@ -132,7 +132,12 @@ const faults = (counts) =>
 const sum = (counts) => Object.values(counts ?? {}).reduce((a, n) => a + (Number(n) || 0), 0);
 
 /** Signed the way the rail signs its lines. */
-const WHO = { you: 'You', claude: 'Claude', ayna: 'Ayna' };
+const WHO = { you: 'You', ayna: 'Ayna' };
+function actorName(tool) {
+  if (tool === 'user') return WHO.you;
+  return tool ? tool[0].toUpperCase() + tool.slice(1) : 'Agent';
+}
+const sourceName = (source) => ['impeccable', 'audit'].includes(source) ? WHO.ayna : actorName(source);
 
 /**
  * One line of activity: what happened, the detail under it, its colour, and who
@@ -142,7 +147,7 @@ export function describeEvent(e) {
   const id = e.taskId ?? e.id ?? '';
   switch (e.event) {
     case 'task':
-      if ('comment' in e) return { text: `New task ${id}`, detail: quote(e.comment), tone: toneOf(e.status), who: null };
+      if ('comment' in e) return { text: `New task ${id}`, detail: quote(e.comment), tone: toneOf(e.status), who: sourceName(e.source ?? (e.status === 'proposed' ? null : 'user')) };
       return { text: `${id} moved to ${labelOf(e.status)}`, detail: quote(e.note), tone: toneOf(e.status), who: null };
     case 'round':
       return {
@@ -152,9 +157,9 @@ export function describeEvent(e) {
         who: WHO.you,
       };
     case 'picked-up':
-      return { text: 'Picked up the round', detail: '', tone: 'agent', who: WHO.claude };
+      return { text: 'Picked up the round', detail: '', tone: 'agent', who: actorName(e.by) };
     case 'applied': {
-      if (id) return { text: `${id} applied`, detail: quote(e.note), tone: 'you', who: WHO.claude };
+      if (id) return { text: `${id} applied`, detail: quote(e.note), tone: 'you', who: actorName(e.by) };
       const files = Array.isArray(e.files) ? e.files : [];
       return {
         text: e.round ? `Round ${e.round} landed` : 'Changes landed',
@@ -162,7 +167,7 @@ export function describeEvent(e) {
           ? `${plural(files.length, 'file')} · ${files.slice(0, 3).map((f) => String(f.file ?? '').split(/[\\/]/).slice(-2).join('/')).join(', ')}${files.length > 3 ? ' …' : ''}`
           : '',
         tone: 'agent',
-        who: WHO.claude,
+        who: actorName(e.by),
       };
     }
     case 'gate': {
@@ -186,7 +191,7 @@ export function describeEvent(e) {
     case 'rejected':
       return { text: 'Sent a change back', detail: quote(e.comment), tone: 'bad', who: WHO.you };
     case 'message': {
-      const who = e.from === 'user' ? WHO.you : e.from === 'claude' ? WHO.claude : e.from ? e.from[0].toUpperCase() + e.from.slice(1) : 'Agent';
+      const who = actorName(e.from);
       return { text: 'Wrote', detail: quote(e.text, 220), tone: e.from === 'user' ? 'you' : 'agent', who };
     }
     case 'closed':
@@ -200,7 +205,7 @@ export function describeEvent(e) {
     case 'preview': {
       const n = Array.isArray(e.variants) ? e.variants.length : 0;
       const sel = Array.isArray(e.selector) ? e.selector.join(', ') : e.selector;
-      return { text: `Offered ${n ? plural(n, 'variant') : 'variants'} to try`, detail: quote(sel), tone: 'agent', who: WHO.claude };
+      return { text: `Offered ${n ? plural(n, 'variant') : 'variants'} to try`, detail: quote(sel), tone: 'agent', who: actorName(e.by) };
     }
     case 'preview-timeout':
       return { text: 'A preview went unanswered', detail: '', tone: 'neutral', who: WHO.ayna };
@@ -244,14 +249,17 @@ export function groupActivity({ tasks = [], events = [], tabs = [] } = {}) {
   const boxes = new Map();
   const tabById = new Map(tabs.map((t) => [t.id, t]));
 
+  const raised = new Map(events.filter(e => e.event === 'task' && 'url' in e).map(e => [e.taskId, e]));
   for (const t of tasks) {
+    const creation = raised.get(t.id);
+    const source = creation ? creation.source : t.source;
     const steps = (t.history ?? [])
       .map((h, i) => ({
         at: Date.parse(h.at),
         text: i === 0 ? FIRST_STEP[h.status] ?? `Raised as ${labelOf(h.status)}` : STEP[h.status] ?? labelOf(h.status),
         detail: h.note ?? '',
         tone: toneOf(h.status),
-        who: null,
+        who: i === 0 ? sourceName(source ?? (h.status === 'proposed' ? null : 'user')) : null,
       }))
       .filter((s) => Number.isFinite(s.at));
     if (!steps.length) continue;

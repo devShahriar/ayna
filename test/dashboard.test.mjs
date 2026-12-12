@@ -84,7 +84,7 @@ async function seeded(dir) {
   await store.claim(ids.stuck, 'claude-session-1', { leaseMs: -60_000 });
 
   appendEvent(db, { event: 'round', tabId: 'tab-1', round: 1, comments: 2 });
-  appendEvent(db, { event: 'applied', tabId: 'tab-1', round: 1, files: [{ file: 'src/pricing.css', status: 'modified' }] });
+  appendEvent(db, { event: 'applied', tabId: 'tab-1', by: 'codex', round: 1, files: [{ file: 'src/pricing.css', status: 'modified' }] });
   appendEvent(db, { event: 'gate', tabId: 'tab-1', round: 1, clean: false, counts: { overlaps: 1 }, before: {}, added: { overlaps: 1 } });
   appendEvent(db, { event: 'message', from: 'user', text: 'can the badge sit inside the card?' });
 
@@ -150,7 +150,7 @@ describe('dashboard: what it reads', () => {
     const win = data.boxes.find((b) => b.kind === 'window');
     assert.equal(win.label, 'Review of /pricing', 'named by the page the window was opened on');
     assert.equal(win.sub, '1 round · 3 steps');
-    assert.deepEqual(win.steps.map((s) => s.who), ['You', 'Claude', 'Ayna'], 'signed the way the rail signs');
+    assert.deepEqual(win.steps.map((s) => s.who), ['You', 'Codex', 'Ayna'], 'signed the way the rail signs');
 
     const outside = data.boxes.find((b) => b.kind === 'other');
     assert.equal(outside.label, 'Between reviews');

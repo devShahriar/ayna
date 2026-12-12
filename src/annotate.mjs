@@ -5,6 +5,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 
 import { gotoSettled, reloadSettled } from './browser.mjs';
+import { listeners, activeWorkers } from './review-actors.mjs';
 import { cropPng, pngSize } from './png.mjs';
 import { snapshotProject, roundChanges, hunks, undoChanges } from './rounds.mjs';
 import { SKIP_DIRS, isTestPath } from './skipdirs.mjs';
@@ -420,8 +421,8 @@ function rankByPage(hits, pageUrl) {
 }
 
 /**
- * Opens the page with the overlay and resolves once the user clicks
- * "Send to Claude" or closes the tab.
+ * Opens the page with the overlay and resolves once the user
+ * finishes the review or closes the tab.
  */
 export async function runAnnotate({
   browser,
@@ -468,7 +469,7 @@ export async function runAnnotate({
   let tabId = null;
   let sessions = null;
   let beat = null;
-  let opener = null;
+  let opener = givenAgent;
   if (store?.db) {
     try {
       const { openSessions } = await import('./sessions.mjs');
@@ -518,40 +519,41 @@ export async function runAnnotate({
 
   // Pending work from before this window existed.
   let resumed = 0;
+  function includeTask(t, earlier) {
+    comments.push({
+      id: nextId++,
+      taskId: t.id,
+      n: comments.length + 1,
+      status: t.status,
+      kind: t.kind ?? 'comment',
+      comment: t.comment,
+      // A proposal carries the fix it is proposing; without it the card offers
+      // a verdict on something the user cannot see.
+      fix: t.fix ?? null,
+      source: t.source ?? (t.status === 'proposed' ? 'agent' : 'user'),
+      selector: t.selector,
+      elements: t.elements ?? [],
+      region: t.region ?? null,
+      move: t.move ?? null,
+      rect: t.rect ?? null,
+      styles: t.styles ?? {},
+      url: t.url,
+      regionScreenshot: t.regionScreenshot,
+      regionTruncated: t.regionTruncated ?? false,
+      attachments: t.attachments ?? [],
+      sourceCandidates: t.sourceCandidates ?? [],
+      rounds: [],
+      resumed: earlier,
+    });
+  }
   if (store) {
-    for (const t of await store.list({ pending: true })) {
-      comments.push({
-        id: nextId++,
-        taskId: t.id,
-        n: comments.length + 1,
-        status: t.status,
-        kind: t.kind ?? 'comment',
-        comment: t.comment,
-        // A proposal carries the fix it is proposing; without it the card offers
-        // a verdict on something the user cannot see.
-        fix: t.fix ?? null,
-        source: t.source ?? 'user',
-        selector: t.selector,
-        elements: t.elements ?? [],
-        region: t.region ?? null,
-        move: t.move ?? null,
-        rect: t.rect ?? null,
-        styles: t.styles ?? {},
-        url: t.url,
-        regionScreenshot: t.regionScreenshot,
-        regionTruncated: t.regionTruncated ?? false,
-        attachments: t.attachments ?? [],
-        sourceCandidates: t.sourceCandidates ?? [],
-        rounds: [],
-        resumed: true,
-      });
-      resumed += 1;
-    }
+    for (const t of await store.list({ pending: true })) includeTask(t, true);
+    resumed = comments.length;
   }
 
   await page.exposeFunction('__aynaSubmit', async (payload) => {
-    const n = comments.length + 1;
-    const dir = path.join(outDir, `comment-${String(n).padStart(2, '0')}`);
+    const id = nextId++;
+    const dir = path.join(outDir, `comment-${String(id).padStart(2, '0')}`);
     await mkdir(dir, { recursive: true });
 
     // Crop the exact region the user pointed at, with a little breathing room.
@@ -596,8 +598,7 @@ export async function runAnnotate({
 
     const record = {
       // Stable across deletions; `n` is just display order and gets renumbered.
-      id: nextId++,
-      n,
+      id,
       /*
         open     — Claude has not addressed it yet
         resolved — the user looked at the change and accepted it
@@ -659,10 +660,11 @@ export async function runAnnotate({
       record.taskId = task.id;
     }
 
+    record.n = comments.length + 1;
     comments.push(record);
     mirrorTask(record, { status: 'open', url: record.url, comment: record.comment });
     await writeFile(path.join(dir, 'comment.json'), JSON.stringify(record, null, 2));
-    return { ok: true, n, id: record.id };
+    return { ok: true, n: record.n, id: record.id };
   });
 
   // Undo a comment the user changed their mind about. Without this the only way
@@ -688,7 +690,7 @@ export async function runAnnotate({
   const appliedFile = path.join(outDir, 'applied');
   // Written by `ayna comments` when it reads a round that is waiting.
   const pickedUpFile = path.join(outDir, 'picked-up');
-  let pickedUp = false;
+  let pickup = null;
   const commentsFile = path.join(outDir, 'comments.json');
   const auditRequest = path.join(outDir, 'audit-request');
   const auditResult = path.join(outDir, 'audit-live.json');
@@ -927,7 +929,7 @@ export async function runAnnotate({
     opening = true;
     try {
       baseline = null;
-      pickedUp = false;
+      pickup = null;
       roundNotes.set(round, comments.filter((c) => c.status !== 'approved').map((c) => c.id));
       // Read before anyone edits, and before Claude hears there is anything to do.
       roundEdits.clear();
@@ -993,9 +995,15 @@ export async function runAnnotate({
     if (store?.db) {
       try {
         const { eventsSince, windowEventsSince } = await import('./db.mjs');
-        return tabId
+        const events = tabId
           ? windowEventsSince(store.db, tabId, Number(since) || 0, 200)
           : eventsSince(store.db, Number(since) || 0, 200);
+        for (const e of events) {
+          if (e.status !== 'proposed' || e.event !== 'task') continue;
+          const task = await store.get(e.taskId);
+          if (task?.status === 'proposed' && !comments.some(c => c.taskId === task.id)) includeTask(task, false);
+        }
+        return events;
       } catch {
         // Fall through to the mirror rather than leaving the panel blank.
       }
@@ -1040,7 +1048,7 @@ export async function runAnnotate({
     if (n === null) return { ok: false, reason: 'that round was in an earlier window' };
     const changes = roundFiles.get(n);
     if (!changes?.length) return { ok: false, reason: 'nothing to undo' };
-    if (phase === 'awaiting-claude') return { ok: false, reason: `Claude is working on round ${round}` };
+    if (phase === 'awaiting-claude') return { ok: false, reason: `Round ${round} is in progress` };
 
     const before = await appearanceOf();
     const result = await undoChanges(projectDir, changes);
@@ -1143,37 +1151,32 @@ export async function runAnnotate({
 
     'unknown' without a database: there is nowhere for a heartbeat to be.
   */
-  const listenerOf = () => {
-    if (pickedUp) return 'picked-up';
-    if (opener && opener.how !== 'none') return 'opener';
-    if (!store?.db) return 'unknown';
-    try {
-      const at = store.db.prepare("SELECT MAX(seen_at) AS at FROM cursors WHERE consumer LIKE 'listen:%'").get()?.at;
-      if (at && Date.now() - at < 10_000) return 'following';
-    } catch {
-      return 'unknown';
+  function listenerOf(workers = activeWorkers(store?.db)) {
+    if (phase === 'awaiting-claude' && pickup) return pickup;
+    const sent = phase === 'awaiting-claude' ? roundNotes.get(round) : null;
+    const included = sent ? new Set(sent) : null;
+    const pending = new Set(comments.filter(c => included ? included.has(c.id) : c.status !== 'approved').map(c => c.taskId));
+    const claims = workers.filter(w => pending.has(w.id));
+    if (claims.length) {
+      const owners = new Set(claims.map(w => w.owner));
+      return { status: 'working', tool: owners.size === 1 ? (claims[0].tool ?? claims[0].owner) : null };
     }
-    return 'none';
-  };
-  await page.exposeFunction('__aynaListening', async () => (phase === 'awaiting-claude' ? listenerOf() : null));
+    return listeners(store?.db, outDir, opener);
+  }
+  await page.exposeFunction('__aynaListening', () => ({ ...listenerOf(), round }));
 
-  await page.exposeFunction('__aynaAgents', async () => {
-    if (!store) return [];
-    const now = Date.now();
-    const tasks = await store.list().catch(() => []);
+  await page.exposeFunction('__aynaAgents', () => {
+    const workers = activeWorkers(store?.db);
     const busy = new Map();
-    for (const t of tasks) {
-      if (!t.claimedBy || (t.claimExpiresAt && t.claimExpiresAt < now)) continue;
-      if (!busy.has(t.claimedBy)) busy.set(t.claimedBy, { agent: t.claimedBy, tasks: [] });
-      busy.get(t.claimedBy).tasks.push({ id: t.id, comment: t.comment, status: t.status });
+    for (const w of workers) {
+      if (!busy.has(w.owner)) busy.set(w.owner, { agent: w.tool ?? w.owner, tool: w.tool, tasks: [] });
+      busy.get(w.owner).tasks.push({ id: w.id, comment: w.comment, status: w.status });
     }
-    // Claude is shown only when something says it is there: see listenerOf.
-    const heard = phase === 'awaiting-claude' ? listenerOf() : null;
-    if (heard && heard !== 'none' && heard !== 'unknown') {
-      const mine = busy.get('claude') ?? { agent: 'claude', tasks: [] };
-      mine.working = heard === 'picked-up';
-      mine.listening = heard !== 'picked-up';
-      busy.set('claude', mine);
+    if (phase === 'awaiting-claude') {
+      const { status, tool } = listenerOf(workers);
+      if (tool && status !== 'working' && ![...busy.values()].some(w => w.agent === tool)) {
+        busy.set(tool, { agent: tool, tool, tasks: [], working: status === 'picked-up', listening: status === 'listening' });
+      }
     }
     return [...busy.values()];
   });
@@ -1302,20 +1305,22 @@ export async function runAnnotate({
   await page.exposeFunction('__aynaCount', async () => comments.length);
 
   // The review overlay re-anchors these on the page after Claude's edits land.
-  await page.exposeFunction('__aynaList', async () =>
-    comments.map((c) => ({
+  await page.exposeFunction('__aynaList', () => {
+    const workers = new Map(activeWorkers(store?.db).map(w => [w.id, w.tool ?? w.owner]));
+    return comments.map((c) => ({
       id: c.id,
       n: c.n,
       comment: c.comment,
       kind: c.kind,
       fix: c.fix ?? null,
       source: c.source ?? 'user',
+      worker: workers.get(c.taskId),
       selector: c.selector,
       rect: c.rect,
       status: c.status,
       url: c.url,
-    })),
-  );
+    }));
+  });
 
   // Per-comment verdict. Approving keeps the comment as history; rejecting puts
   // it back in front of Claude for another attempt.
@@ -1584,16 +1589,24 @@ export async function runAnnotate({
     // shows a half-finished screen and calls it the result.
     const editsSettled = editedAt > 0 && Date.now() - editedAt > 1800;
 
-    if (phase === 'awaiting-claude' && existsSync(pickedUpFile)) {
-      await rm(pickedUpFile, { force: true });
-      if (!pickedUp) {
-        pickedUp = true;
-        emit({ event: 'picked-up', round });
+    if (phase === 'awaiting-claude' && !opening && !pickup && existsSync(pickedUpFile)) {
+      const marker = await readFile(pickedUpFile, 'utf8').then(JSON.parse).catch(() => null);
+      if (marker?.round == null || marker.round === round) {
+        // Older clients wrote just a timestamp.
+        const by = typeof marker?.by === 'string' ? marker.by : null;
+        pickup = { status: 'picked-up', tool: by };
+        emit({ event: 'picked-up', round, by });
+      } else {
+        await rm(pickedUpFile, { force: true });
       }
     }
 
     if (phase === 'awaiting-claude' && !opening && (existsSync(appliedFile) || editsSettled || saidApplied)) {
       const reason = existsSync(appliedFile) ? 'marker' : saidApplied ? 'user' : 'file-change';
+      const applied = reason === 'marker' ? await readFile(appliedFile, 'utf8').then(JSON.parse).catch(() => null) : null;
+      const worker = listenerOf();
+      const by = typeof applied?.by === 'string' ? applied.by
+        : worker.status === 'picked-up' || worker.status === 'working' ? worker.tool : null;
       saidApplied = false;
       stopWatchingProject();
       await rm(appliedFile, { force: true });
@@ -1636,6 +1649,7 @@ export async function runAnnotate({
 
       emit({
         event: 'applied',
+        by,
         round,
         key: roundKey(round),
         via: reason,

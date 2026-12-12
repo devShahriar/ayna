@@ -615,7 +615,7 @@ describe('the review panel meets the floor it enforces', { skip: !hasBrowser && 
   test('every control in the comment box and the bar is readable with the default theme, and lines up', async () => {
     const { rows, layout } = await measureControls(DEFAULT_THEME);
     assertReadable(rows);
-    assert.ok(rows.some((r) => r.text === 'Send to Claude'), 'Send was measured in its enabled state');
+    assert.ok(rows.some((r) => r.text === 'Send'), 'Send was measured in its enabled state');
     assert.ok(rows.some((r) => r.text === 'Comment'), 'the active mode was measured');
     // A strip that belongs to no button turns the hand into an arrow as the
     // pointer slides across the switcher, which reads as a vibrating cursor.

@@ -256,12 +256,9 @@ export function eventsSince(db, seq = 0, limit = 500) {
 /**
  * What one review window should show, after `seq`.
  *
- * Reading the whole log meant every window opened on every earlier window's
- * story. But "since this window opened" is too narrow: `ayna say` and
- * `ayna preview` written while no window was open promise to appear in the next
- * one. So the window gets its own events, plus anything addressed to no window
- * that came after the last event of the window before it. Events filed under
- * another window are never shown here.
+ * Each window replays its own activity and anything queued since the previous
+ * window. Messages to the project and proposals still waiting for a verdict
+ * are also visible when another session opens a new window.
  *
  * `closed` is the one untagged event that always belongs to some other window:
  * logs written before events were tagged end each review with one.
@@ -275,10 +272,15 @@ export function windowEventsSince(db, tabId, seq = 0, limit = 500) {
   */
   return db
     .prepare(
-      "SELECT * FROM events WHERE seq > ? AND (+tab_id = ? OR (+tab_id IS NULL AND event <> 'closed')) " +
-        'ORDER BY seq ASC LIMIT ?',
+      `SELECT * FROM events WHERE seq > ? AND (
+        (seq > ? AND (+tab_id = ? OR (+tab_id IS NULL AND event <> 'closed')))
+        OR (+tab_id IS NULL AND (
+          event = 'message' OR (event = 'task' AND json_extract(payload, '$.status') = 'proposed'
+            AND EXISTS (SELECT 1 FROM tasks WHERE id = events.task_id AND status = 'proposed'))
+        ))
+      ) ORDER BY seq ASC LIMIT ?`,
     )
-    .all(Math.max(Number(seq) || 0, windowFloor(db, tabId)), tabId, limit)
+    .all(Number(seq) || 0, windowFloor(db, tabId), tabId, limit)
     .map(toEvent);
 }
 

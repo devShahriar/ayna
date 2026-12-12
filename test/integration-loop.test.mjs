@@ -451,7 +451,7 @@ describe('the loop keeps itself going', { skip: !hasBrowser && 'AYNA_SKIP_BROWSE
             await page.click('.ayna-ov-round .ayna-ov-file');
             await page.waitForSelector('.ayna-ov-diff', { timeout: 5000 });
             seen.shown = await page.evaluate(() => ({
-              finished: [...document.querySelectorAll('.ayna-ov-round .ayna-ov-item[data-lane=claude] > span')].map((s) => s.textContent),
+              finished: [...document.querySelectorAll('.ayna-ov-round .ayna-ov-item[data-lane=agent] > span')].map((s) => s.textContent),
               files: [...document.querySelectorAll('.ayna-ov-file')].map((f) => f.textContent),
               diff: [...document.querySelectorAll('.ayna-ov-diff div')].map((d) => d.dataset.t + d.textContent),
             }));
@@ -703,7 +703,7 @@ describe('the loop keeps itself going', { skip: !hasBrowser && 'AYNA_SKIP_BROWSE
       await dispose();
     }
   });
-  test('the window says whether anyone will hear a round, and when Claude has it', async () => {
+  test('the window says whether anyone will hear a round, and who picked it up', async () => {
     /*
       "Waiting for Claude" was said to every round, and "Claude working" shown
       with it, whether or not any Claude was there. A window started from a
@@ -720,9 +720,9 @@ describe('the loop keeps itself going', { skip: !hasBrowser && 'AYNA_SKIP_BROWSE
         JSON.stringify({ target: { name: 'c', root: 'site', url: 'http://127.0.0.1:4749/' } }),
       );
       const bin = path.resolve(fileURLToPath(new URL('../bin/ayna.mjs', import.meta.url)));
-      const ayna = (...args) =>
+      const ayna = (tool, ...args) =>
         new Promise((res) => {
-          execFile('node', [bin, ...args], { cwd: dir, timeout: 60_000 }, (e, so) => res((so || '').trim()));
+          execFile('node', [bin, ...args], { cwd: dir, env: { ...process.env, AYNA_AGENT: tool, AYNA_SESSION: tool + '-session' }, timeout: 60_000 }, (e, so) => res((so || '').trim()));
         });
 
       const server = await serveStatic(site, 4749);
@@ -759,18 +759,18 @@ describe('the loop keeps itself going', { skip: !hasBrowser && 'AYNA_SKIP_BROWSE
             await page.click('.ayna-ov-save');
             await saved(page, 1);
             await page.click('[data-act=send]');
-            await shows('no Claude session is listening', '');
+            await shows('no session is listening', '');
             await page.waitForTimeout(1200); // one chip refresh (1s) past the label: an empty strip is not just stale
             seen.nobody = await bar();
 
-            // Claude starts listening: `ayna wait` hears the round, and its heartbeat says so.
-            seen.wait = await ayna('wait');
-            await shows('waiting for Claude to pick this up', 'claudelistening');
+            // Codex starts listening: `ayna wait` hears the round, and its heartbeat says so.
+            seen.wait = await ayna('codex', 'wait');
+            await shows('waiting for Codex to pick this up', 'Codexlistening');
             seen.listening = await bar();
 
             // Reading the round's notes is picking it up.
-            await ayna('comments', '--json');
-            await shows('Claude has picked this up', 'claudeworking');
+            await ayna('puku', 'comments', '--json');
+            await shows('Puku has picked this up', 'Pukuworking');
             seen.pickedUp = await bar();
             await page.close();
           },
@@ -779,13 +779,13 @@ describe('the loop keeps itself going', { skip: !hasBrowser && 'AYNA_SKIP_BROWSE
         await server.close();
       }
 
-      assert.match(seen.nobody.says, /no Claude session is listening/);
+      assert.match(seen.nobody.says, /no session is listening/);
       assert.deepEqual(seen.nobody.chips, [], 'nothing may look busy when nothing is there');
       assert.match(seen.wait, /read-comments/);
-      assert.match(seen.listening.says, /waiting for Claude to pick this up/);
-      assert.deepEqual(seen.listening.chips, ['claudelistening']);
-      assert.match(seen.pickedUp.says, /Claude has picked this up/);
-      assert.deepEqual(seen.pickedUp.chips, ['claudeworking']);
+      assert.match(seen.listening.says, /waiting for Codex to pick this up/);
+      assert.deepEqual(seen.listening.chips, ['Codexlistening']);
+      assert.match(seen.pickedUp.says, /Puku has picked this up/);
+      assert.deepEqual(seen.pickedUp.chips, ['Pukuworking']);
     } finally {
       await dispose();
     }
