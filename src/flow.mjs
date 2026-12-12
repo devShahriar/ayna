@@ -264,6 +264,10 @@ export async function runFlow({ browser, context: providedContext, baseUrl, flow
 
   await context.addInitScript(PROBE);
   const page = context.pages()[0] ?? (await context.newPage());
+  // A flow that names its own size (a phone flow) is run at that size, not the
+  // config's first viewport. Headless by default since #34, so this resizes a
+  // page nobody is watching rather than shrinking it inside a visible window.
+  if (flow.viewport) await page.setViewportSize(flow.viewport);
 
   const consoleErrors = [];
   const pageErrors = [];

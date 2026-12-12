@@ -43,6 +43,9 @@ ayna shot --browser /path/to/Brave\ Browser.app/Contents/MacOS/Brave\ Browser
 Start a new Claude Code or puku-cli session and try `/ayna:review` (or just
 `/ayna`), or run `ayna` yourself.
 
+Setup also links the skill for other installed hosts, including Codex, Grok Build,
+Antigravity, and OpenCode. See [skill directories and config overrides](AGENTS.md).
+
 ### Puku CLI
 
 `npm run setup` links the skill into `~/.puku-cli/skills/ayna`, so `/ayna` works
