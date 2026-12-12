@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
-import { statSync } from 'node:fs';
+import { realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
+import { homedir } from 'node:os';
 
 /**
  * Who is asking.
@@ -45,7 +46,10 @@ import path from 'node:path';
  */
 export const KNOWN_AGENTS = [
   { tool: 'claude', env: ['CLAUDE_CODE_SESSION_ID', 'CLAUDE_SESSION_ID'], marker: 'CLAUDECODE', proc: /^claude$/i, cmd: 'claude' },
-  { tool: 'cursor', env: ['CURSOR_SESSION_ID', 'CURSOR_TRACE_ID'], proc: /^cursor/i, cmd: 'cursor-agent' },
+  // Grok's compatible launcher exports both Grok and Cursor session IDs.
+  { tool: 'grok', env: ['GROK_SESSION_ID'], marker: 'GROK_AGENT', proc: /^grok$/i, cmd: 'xai-grok-agent-host' },
+  { tool: 'opencode', env: ['OPENCODE_SESSION_ID'], marker: 'OPENCODE', proc: /^opencode(?:-pty)?$/i, cmd: 'opencode' },
+  { tool: 'cursor', env: ['CURSOR_SESSION_ID', 'CURSOR_TRACE_ID', 'CURSOR_CONVERSATION_ID'], marker: 'CURSOR_AGENT', proc: /^cursor/i, cmd: 'cursor-agent' },
   { tool: 'codex', env: ['CODEX_SESSION_ID', 'CODEX_THREAD_ID'], proc: /^codex/i, cmd: 'codex' },
   { tool: 'puku', env: ['PUKU_CLI_SESSION_ID'], marker: 'PUKU_CLI', proc: /^puku(-cli)?$/i, cmd: 'puku-cli' },
   { tool: 'antigravity', env: ['ANTIGRAVITY_CONVERSATION_ID', 'ANTIGRAVITY_SESSION_ID'], marker: 'ANTIGRAVITY_AGENT', proc: /^(?:antigravity|agy$)/i },
@@ -158,7 +162,7 @@ function scanPathEnd(tokens, start, { stopAtScriptExt = true, stopOnMatch = null
 
 /** Resolve `argv[0]` basename and argument start index from `proc`. */
 function parseExecutable(proc, tokens) {
-  if (!tokens.length) return { exec: proc.name || '', argStart: 0 };
+  if (!tokens.length) return { exec: proc.name || '', exePath: '', argStart: 0 };
   const stopOnExe = (cand) => {
     const base = basenameOf(cand);
     if (!base) return false;
@@ -173,12 +177,29 @@ function parseExecutable(proc, tokens) {
   };
   const end = scanPathEnd(tokens, 0, { stopAtScriptExt: false, stopOnMatch: stopOnExe });
   const exePath = tokens.slice(0, end + 1).map((t) => t.value).join(' ');
-  return { exec: basenameOf(exePath) || proc.name || '', argStart: end + 1 };
+  return { exec: basenameOf(exePath) || proc.name || '', exePath, argStart: end + 1 };
 }
 
-/** Extract executable basename from `command`, surviving macOS 16-char `comm` truncation. */
-function executableName(proc, tokens = tokenizeCommand(proc.command)) {
-  return parseExecutable(proc, tokens).exec;
+// Grok also installs generic launcher names and a cursor-agent symlink. Only
+// attribute a generic launcher when its installation or the caller's provider
+// filter identifies it. Never infer ownership from a trailing argument.
+function launcherTool(exec, exePath, allow) {
+  if (!/^(?:agent|agent-host(?:-[\w.-]+)?|cursor-agent)$/.test(exec)) return null;
+  if (path.isAbsolute(exePath)) {
+    let resolved = exePath;
+    try {
+      resolved = realpathSync(exePath);
+    } catch {
+      // The executable can disappear between ps and the lookup.
+    }
+    const relative = path.relative(path.join(homedir(), '.grok'), resolved);
+    if (/^(?:bin\/(?:agent|agent-host|grok)|downloads\/agent-host-[\w.-]+)$/.test(relative)) return 'grok';
+  }
+  if (allow?.size === 1 && (exec === 'agent' || exec === 'agent-host')) {
+    if (allow.has('grok')) return 'grok';
+    if (allow.has('cursor')) return 'cursor';
+  }
+  return null;
 }
 
 /** Resolve one script operand from `tokens[start...]`, rebuilding spaces inside unquoted paths. */
@@ -314,9 +335,11 @@ export function findAgentProcess(
     const proc = describe(pid);
     if (!proc) return null;
     const tokens = tokenizeCommand(proc.command);
-    const exec = executableName(proc, tokens);
+    const { exec, exePath } = parseExecutable(proc, tokens);
+    const owner = launcherTool(exec, exePath, allow);
     const hit = candidates.find(
       (a) =>
+        owner ? a.tool === owner :
         a.proc.test(proc.name ?? '') ||
         a.proc.test(exec) ||
         // Only a script runtime can hide an agent behind its own name; a shell
