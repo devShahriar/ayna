@@ -25,7 +25,7 @@
   ],
   "loop": {
     "iterations": 3,
-    "model": "opus",
+    "model": null,
     "headless": false,
     "targetScore": 8.5,
     "verify": true,

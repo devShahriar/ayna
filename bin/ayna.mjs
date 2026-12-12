@@ -10,7 +10,7 @@ import { loadConfig, writeConfig } from '../src/config.mjs';
 import { serveStatic } from '../src/server.mjs';
 import { startTarget } from '../src/target.mjs';
 import { openBrowser, capture, captureRoutes, openPersistentContext, gotoSettled } from '../src/browser.mjs';
-import { runAgent, ensureAgent, resolveStructuredBrain } from '../src/brain.mjs';
+import { runAgent, ensureAgent, resolveStructuredBrain, STRUCTURED_PROVIDERS } from '../src/brain.mjs';
 import { CRITIQUE_SCHEMA, critiquePrompt } from '../src/prompts.mjs';
 import { runLoop } from '../src/loop.mjs';
 import { snapshot, restore } from '../src/snapshot.mjs';
@@ -93,8 +93,8 @@ ${bold('SETUP')}
 
 ${bold('OPTIONS')}
   -n, --iterations <n>   How many improvement rounds (default: config, 3)
-  -m, --model <name>     model for the brain (opus|sonnet|haiku, or puku-ai-2.7)
-  -b, --brain <name>     headless agent (work: any; loop/critique: claude|puku)
+  -m, --model <name>     model for the brain (provider-specific name)
+  -b, --brain <name>     headless agent (work: any; loop/critique: ${STRUCTURED_PROVIDERS.join('|')})
       --url <url>        The page to open — path, query and hash are honoured
       --browser <name>   Which browser to drive: chrome, brave, edge, chromium
                          (or a path to the executable)
@@ -1892,29 +1892,34 @@ async function main() {
       if (!probe.ok) throw new Error(`version check failed for \`${brain.cmd} --version\``);
 
       const { browser, url, close, outDir } = await prepare(cfg, 'critique');
-      step('look', `screenshotting ${routes.length} route(s)`);
-      const cap = await captureRoutes({
-        browser,
-        baseUrl: url,
-        routes,
-        viewports: cfg.viewports,
-        outDir,
-        label: 'before',
-      });
-      for (const s of cap.shots) {
-        ok(`${s.route ?? '/'} ${s.viewport} → ${path.relative(process.cwd(), s.file)}`);
-      }
+      let run;
+      try {
+        step('look', `screenshotting ${routes.length} route(s)`);
+        const cap = await captureRoutes({
+          browser,
+          baseUrl: url,
+          routes,
+          viewports: cfg.viewports,
+          outDir,
+          label: 'before',
+        });
+        for (const s of cap.shots) {
+          ok(`${s.route ?? '/'} ${s.viewport} → ${path.relative(process.cwd(), s.file)}`);
+        }
 
-      step('critique', 'asking the design critic what is wrong');
-      const run = await runAgent({
-        agent: brain,
-        prompt: critiquePrompt({ cfg, capture: cap, iteration: 1 }),
-        cwd: cfg.rootDir,
-        tools: ['Read', 'Glob', 'Grep'],
-        model: values.model ?? cfg.loop.model,
-        schema: CRITIQUE_SCHEMA,
-      });
-      await close();
+        step('critique', 'asking the design critic what is wrong');
+        run = await runAgent({
+          agent: brain,
+          prompt: critiquePrompt({ cfg, capture: cap, iteration: 1 }),
+          cwd: cfg.rootDir,
+          tools: ['Read', 'Glob', 'Grep'],
+          model: values.model ?? cfg.loop.model ?? undefined,
+          files: cap.shots.map((shot) => shot.file),
+          schema: CRITIQUE_SCHEMA,
+        });
+      } finally {
+        await close();
+      }
 
       const c = run.json;
       if (!c) {

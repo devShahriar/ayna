@@ -451,12 +451,15 @@ describe('CLI brain selection', () => {
       t.after(dispose);
       const cmd = path.join(dir, 'provider');
       await writeFile(cmd, '#!/bin/sh\necho called >> calls\nexit 1\n', { mode: 0o755 });
-      const cfg = { brain: 'custom', brains: { codex: { cmd }, custom: { cmd } } };
+      const flagged = ['codex', 'cursor'];
+      const brains = Object.fromEntries([...flagged, 'custom'].map((name) => [name, { cmd }]));
+      const cfg = { brain: 'custom', brains };
       await writeFile(path.join(dir, 'ayna.config.json'), JSON.stringify(cfg));
-      for (const [name, flags] of [['codex', ['--brain', 'codex']], ['custom', []]]) {
+      for (const name of [...flagged, 'custom']) {
+        const flags = name === 'custom' ? [] : ['--brain', name];
         const res = await ayna(dir, [command, ...flags], { AYNA_CLAUDE_BIN: cmd, AYNA_PUKU_BIN: cmd });
         assert.equal(res.code, 1);
-        assert.match(res.stderr + res.stdout, new RegExp(`${command} supports claude and puku.*ayna work --brain ${name}`));
+        assert.match(res.stderr + res.stdout, new RegExp(`${command} supports .*ayna work --brain ${name}`));
         assert.equal(existsSync(path.join(dir, 'calls')), false);
       }
     });
@@ -470,7 +473,7 @@ test('loop and critique send every turn to the configured CLI', { skip: !hasBrow
   const cmd = path.join(dir, 'chosen');
   const cfg = {
     target: { root: 'site', port: 0 },
-    brains: { claude: { cmd }, puku: { cmd } },
+    brains: { claude: { cmd }, puku: { cmd }, grok: { cmd }, opencode: { cmd }, antigravity: { cmd } },
     viewports: [{ name: 'desktop', width: 800, height: 600 }],
   };
   await writeFile(path.join(dir, 'ayna.config.json'), JSON.stringify(cfg));
@@ -484,15 +487,37 @@ test('loop and critique send every turn to the configured CLI', { skip: !hasBrow
       const prompt = fs.readFileSync(0, 'utf8') || args.at(-1);
       fs.appendFileSync('calls', prompt.split('\\n')[0] + '\\n');
       let result;
-      if (prompt.startsWith('You are the implementer')) {
+      const editTurn = prompt.startsWith('You are the implementer');
+      if (args[0] === 'run' && (editTurn === args.includes('--agent'))) process.exit(3);
+      if (args.includes('--permission-mode') && !args.includes('--allowedTools')) {
+        const mode = args[args.indexOf('--permission-mode') + 1];
+        if (mode !== (editTurn ? 'acceptEdits' : 'plan')) process.exit(4);
+      }
+      if (editTurn) {
         fs.appendFileSync('site/styles.css', '.title { font-size: 36px }');
         result = 'Updated the heading.';
       } else if (prompt.startsWith('You are the verifier')) {
         result = { improved: true, regressions: [], notes: 'Updated.' };
       } else {
-        result = { score: 5, verdict: 'Small heading', issues: [{ area: 'heading', severity: 'minor' }] };
+        result = { score: 5, verdict: 'Small heading', issues: [{ id: 'size', area: 'heading', severity: 'minor', problem: 'Small heading', fix: 'Enlarge it' }] };
       }
-      console.log(JSON.stringify({ result }));
+      if (args[0] === 'run') {
+        const file = args[args.indexOf('--file') + 1];
+        if (!args.includes('--file') || !fs.existsSync(file)) process.exit(2);
+        const messageID = 'final';
+        for (const event of [
+          { type: 'step_start', part: { messageID } },
+          { type: 'text', part: { messageID, text: JSON.stringify(result) } },
+          { type: 'step_finish', part: { messageID, reason: 'stop' } },
+        ]) console.log(JSON.stringify(event));
+      } else if (args.includes('--settings') || args.includes('--mode')) {
+        if (editTurn !== args.includes('accept-edits') || editTurn === args.includes('--settings')) process.exit(5);
+        console.log(JSON.stringify(editTurn
+          ? { status: 'SUCCESS' }
+          : { status: 'SUCCESS', structured_output: result }));
+      } else {
+        console.log(JSON.stringify({ result }));
+      }
     }
   `, { mode: 0o755 });
 
@@ -501,6 +526,12 @@ test('loop and critique send every turn to the configured CLI', { skip: !hasBrow
   for (const [command, brain, expected] of [
     ['loop', 'claude', ['--version', 'design critic', 'implementer', 'verifier']],
     ['critique', 'puku', ['--version', 'design critic']],
+    ['loop', 'grok', ['--version', 'design critic', 'implementer', 'verifier']],
+    ['loop', 'opencode', ['--version', 'design critic', 'implementer', 'verifier']],
+    ['loop', 'antigravity', ['--version', 'design critic', 'implementer', 'verifier']],
+    ['critique', 'antigravity', ['--version', 'design critic']],
+    ['critique', 'grok', ['--version', 'design critic']],
+    ['critique', 'opencode', ['--version', 'design critic']],
   ]) {
     await writeFile(path.join(dir, 'calls'), '');
     const res = await ayna(dir, [command, '--brain', brain, '--iterations', '1'], env);

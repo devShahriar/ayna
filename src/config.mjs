@@ -47,7 +47,7 @@ export const DEFAULT_CONFIG = {
   },
   loop: {
     iterations: 3,
-    model: 'opus',
+    model: null, // Use the provider default (opus for Claude and Puku).
     // Headless by default: as a plugin this runs inside someone's session, and a
     // Chrome window stealing focus mid-task is worse than not seeing it. `--headed`
     // opts back in.

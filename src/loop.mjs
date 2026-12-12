@@ -25,10 +25,10 @@ export function loopBrain(cfg, requested) {
 }
 
 export async function runLoop(cfg, { iterations, model, headless, open, brain } = {}) {
-  const maxIterations = iterations ?? cfg.loop.iterations;
-  const model_ = model ?? cfg.loop.model;
-  const headless_ = headless ?? cfg.loop.headless;
   const brain_ = loopBrain(cfg, brain);
+  const maxIterations = iterations ?? cfg.loop.iterations;
+  const model_ = model ?? cfg.loop.model ?? undefined;
+  const headless_ = headless ?? cfg.loop.headless;
 
   const probe = await ensureAgent(brain_);
   if (!probe.ok) {
@@ -85,6 +85,7 @@ export async function runLoop(cfg, { iterations, model, headless, open, brain } 
           cwd: cfg.rootDir,
           tools: READ_TOOLS,
           model: model_,
+          files: before.shots.map((shot) => shot.file),
           schema: CRITIQUE_SCHEMA,
         });
         totalCost += critiqueRun.costUsd ?? 0;
@@ -125,6 +126,8 @@ export async function runLoop(cfg, { iterations, model, headless, open, brain } 
           prompt: improvePrompt({ cfg, capture: before, critique, iteration: i }),
           cwd: cfg.rootDir,
           tools: EDIT_TOOLS,
+          edit: true,
+          files: before.shots.map((shot) => shot.file),
           model: model_,
         });
         totalCost += improveRun.costUsd ?? 0;
@@ -137,7 +140,7 @@ export async function runLoop(cfg, { iterations, model, headless, open, brain } 
           break;
         }
         for (const c of changes) ok(`${c.kind}: ${c.file}`);
-        info(improveRun.text.split('\n').slice(0, 8).join('\n  · '));
+        if (improveRun.text) info(improveRun.text.split('\n').slice(0, 8).join('\n  · '));
 
         // 4. Look again.
         step('recheck', 're-rendering after the edits');
@@ -216,6 +219,7 @@ export async function runLoop(cfg, { iterations, model, headless, open, brain } 
             cwd: cfg.rootDir,
             tools: READ_TOOLS,
             model: model_,
+            files: [...before.shots, ...after.shots].map((shot) => shot.file),
             schema: VERIFY_SCHEMA,
           });
           totalCost += verifyRun.costUsd ?? 0;
