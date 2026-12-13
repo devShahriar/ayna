@@ -208,7 +208,7 @@ test('work launches Codex and configured custom brains with their selected argum
   const { dir, dispose } = await tempDir();
   t.after(dispose);
   const cmd = path.join(dir, 'worker');
-  await writeFile(cmd, '#!/bin/sh\necho "$1" > args\necho "$2" >> args\n', { mode: 0o755 });
+  await writeFile(cmd, '#!/bin/sh\nprintf "%s\\n" "$@" > args\n', { mode: 0o755 });
   const cfg = { brains: { codex: { cmd }, custom: { cmd, args: ['--task'] } } };
   const store = await openStore(dir);
   for (const [name, arg] of [['codex', 'exec'], ['custom', '--task']]) {

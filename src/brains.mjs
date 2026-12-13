@@ -1,4 +1,4 @@
-import { access, constants, stat } from 'node:fs/promises';
+import { accessSync, constants, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 
 /**
@@ -31,9 +31,27 @@ export const BRAINS = {
     detect: 'claude',
     note: 'Claude Code, headless. The default, and the one ayna is tested against.',
   },
+  antigravity: {
+    cmd: 'agy',
+    args: ['--mode', 'accept-edits', '-p'],
+    detect: 'agy',
+    note: 'Antigravity CLI. Worker edits verified with agy 1.5.29.',
+  },
+  opencode: {
+    cmd: 'opencode',
+    args: ['run'],
+    detect: 'opencode',
+    note: 'OpenCode CLI. Worker edits verified with opencode run on 2.4.5.',
+  },
+  grok: {
+    cmd: 'grok',
+    args: ['--permission-mode', 'acceptEdits', '--allow', 'Edit', '-p'],
+    detect: 'grok',
+    note: 'Grok Build. Worker edits verified with the unified Grok 2.0.15 CLI.',
+  },
   codex: {
     cmd: 'codex',
-    args: ['exec'],
+    args: ['exec', '--sandbox', 'workspace-write'],
     detect: 'codex',
     note: 'OpenAI Codex CLI. `codex exec` is its non-interactive mode.',
   },
@@ -72,7 +90,6 @@ export const BRAINS = {
  * run the commands from inside it, and ayna tracks your session like any other.
  */
 export const EDITORS = {
-  antigravity: 'Antigravity — no documented headless prompt mode. Use ayna from its terminal.',
   cursor: 'the `cursor` binary opens the editor; the brain is `cursor-agent`.',
 };
 
@@ -84,24 +101,22 @@ export const EDITORS = {
  * a real hole, since the name being tested can come from a config file. And it
  * is no more accurate: this is the same lookup the shell would do.
  */
-export async function available(cmd) {
-  if (!cmd) return false;
-  // An explicit path is checked as given, not searched for.
-  if (cmd.includes('/')) return isExecutable(cmd);
-
-  for (const dir of (process.env.PATH ?? '').split(path.delimiter).filter(Boolean)) {
-    if (await isExecutable(path.join(dir, cmd))) return true;
+function findExecutable(cmd) {
+  if (!cmd) return;
+  const candidates = cmd.includes('/') ? [cmd] : (process.env.PATH ?? '')
+    .split(path.delimiter).filter(Boolean).map((dir) => path.join(dir, cmd));
+  for (const file of candidates) {
+    try {
+      accessSync(file, constants.X_OK);
+      if (statSync(file).isFile()) return realpathSync(file);
+    } catch {
+      // Continue searching PATH.
+    }
   }
-  return false;
 }
 
-async function isExecutable(file) {
-  try {
-    await access(file, constants.X_OK);
-    return (await stat(file)).isFile();
-  } catch {
-    return false;
-  }
+export async function available(cmd) {
+  return Boolean(findExecutable(cmd));
 }
 
 // Keep a relative executable path stable across the version probe and turns with a different cwd.
@@ -115,7 +130,13 @@ function brainSpec(cfg, name) {
   const override = preset?.env ? process.env[preset.env] : undefined;
   const cmd = executablePath(configured?.cmd, cfg?.rootDir) ?? executablePath(override) ?? preset?.cmd;
   const detect = executablePath(configured?.detect, cfg?.rootDir) ?? cmd;
-  return { ...preset, ...configured, cmd, detect };
+  let args = configured?.args ?? preset?.args;
+  if (name === 'cursor' && cmd === 'cursor-agent' && configured?.args == null) {
+    // The unified install exposes the same Grok executable under both names.
+    const cursor = findExecutable(cmd);
+    if (cursor && cursor === findExecutable('grok')) args = ['--allow', 'Edit', '-p'];
+  }
+  return { ...preset, ...configured, cmd, detect, args };
 }
 
 /** Every brain, with whether this machine actually has it. */

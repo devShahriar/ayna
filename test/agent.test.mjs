@@ -583,12 +583,11 @@ describe('telling an editor from the CLI beside it', () => {
     assert.equal(id.how, 'env:PUKU_CLI_SESSION_ID');
   });
 
-  test('every brain resolves to a command, and a real editor still explains itself', async () => {
+  test('every built-in brain resolves and unknown names get a configuration hint', async () => {
     const { resolveBrain, BRAINS } = await import('../src/brains.mjs');
     for (const name of Object.keys(BRAINS)) {
       assert.ok(resolveBrain({}, name).cmd, `${name} must resolve`);
     }
-    assert.throws(() => resolveBrain({}, 'antigravity'), /is an editor, not a headless brain/);
     assert.throws(() => resolveBrain({}, 'nonesuch'), /no brain called "nonesuch"/);
   });
 });
