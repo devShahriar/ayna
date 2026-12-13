@@ -25,7 +25,16 @@
   // lane, the classes and the command stay lowercase; this is only what shows.
   const AYNA = 'Ayna';
   // How each lane signs its lines.
-  const SPEAKER = { you: 'You', claude: 'Claude', ayna: AYNA };
+  const SPEAKER = { you: 'You', agent: 'Agent', ayna: AYNA };
+  function agentName(tool) {
+    if (tool === 'user') return 'You';
+    return tool ? tool[0].toUpperCase() + tool.slice(1) : 'Agent';
+  }
+  const actor = tool => ({ lane: tool === 'user' ? 'you' : 'agent', who: agentName(tool) });
+  function author(source) {
+    if (source === 'audit' || source === 'impeccable') return { lane: 'ayna', who: AYNA };
+    return actor(source);
+  }
   // The folded rail's width; the page is inset by the same amount.
   const SPINE = '48px';
   const RAIL_ICON =
@@ -521,7 +530,7 @@
     }
     .${NS}-line > span { grid-area: text; color: var(--ayna-text, #f4f2ef); }
     .${NS}-line[data-lane=you] > b { color: var(--ayna-you, #e8b478); }
-    .${NS}-line[data-lane=claude] > b { color: var(--ayna-agent, #c9a2e8); }
+    .${NS}-line[data-lane=agent] > b { color: var(--ayna-agent, #c9a2e8); }
     /* Their words, set apart the way a quoted message is — not recoloured. */
     .${NS}-line[data-kind=you] > span {
       margin-top: 4px; padding: 7px 10px; border-radius: 8px;
@@ -629,7 +638,7 @@
     .${NS}-item:first-child { border-top: 0; }
     .${NS}-item > b { grid-area: who; font: 600 11.5px/1.5 -apple-system, system-ui, sans-serif; }
     .${NS}-item[data-lane=you] > b { color: var(--ayna-you, #e8b478); }
-    .${NS}-item[data-lane=claude] > b { color: var(--ayna-agent, #c9a2e8); }
+    .${NS}-item[data-lane=agent] > b { color: var(--ayna-agent, #c9a2e8); }
     .${NS}-item[data-lane=ayna] > b { color: var(--ayna-ayna, #79d4c0); }
     .${NS}-item > .${NS}-at { grid-area: at; align-self: center; }
     .${NS}-item > span { grid-area: text; color: var(--ayna-text, #f4f2ef); font: 12.5px/1.45 -apple-system, system-ui, sans-serif; }
@@ -1243,7 +1252,7 @@
       reserveForBar();
     });
     const leavingReview = state.phase === 'review' && phase !== 'review';
-    if (phase !== 'waiting') clearInterval(state.listenTimer);
+    clearInterval(state.listenTimer);
     state.phase = phase;
     state.picking = phase === 'comment';
     if (leavingReview) clearReview();
@@ -1317,7 +1326,7 @@
         '<div class="' + NS + '-barside ' + NS + '-baractions">' +
           '<button data-act="tasks" class="' + NS + '-ghost" title="Everything still owed on this page">' + TASKS_FACE + '</button>' +
           '<button data-act="send"' + (state.seq ? '' : ' disabled') +
-            (state.seq ? '' : ' title="Comment on something first"') + '><span>Send<span class="' + NS + '-long"> to Claude</span></span></button>' +
+            (state.seq ? '' : ' title="Comment on something first"') + '><span>Send<span class="' + NS + '-long"></span></span></button>' +
         '</div>';
 
       for (const b of bar.querySelectorAll('[data-act=setmode]')) {
@@ -1336,6 +1345,17 @@
 
       bar.querySelector('[data-act=tasks]').addEventListener('click', togglePanel);
       refreshTaskCount();
+      const recipient = bar.querySelector('[data-act=send] .' + NS + '-long');
+      const refreshRecipient = async () => {
+        const listener = await window.__aynaListening?.().catch(() => null);
+        const suffix = listener?.tool && listener.tool !== 'user' ? ' to ' + agentName(listener.tool) : '';
+        if (recipient.textContent !== suffix) {
+          recipient.textContent = suffix;
+          fitBar();
+        }
+      };
+      refreshRecipient();
+      state.listenTimer = setInterval(refreshRecipient, 2000);
       bar.querySelector('[data-act=send]').addEventListener('click', () => {
         if (!state.seq) return;
         setPhase('waiting');
@@ -1360,7 +1380,7 @@
         '<div class="' + NS + '-barside">' +
           brand() +
           '<span class="' + NS + '-spin" aria-hidden="true"></span>' +
-          '<span class="' + NS + '-waiting ' + NS + '-hint">Sent — waiting for Claude to pick this up…</span>' +
+          '<span class="' + NS + '-waiting ' + NS + '-hint">Sent — waiting for pickup…</span>' +
         '</div>' +
         '<div class="' + NS + '-barside ' + NS + '-baractions">' +
           '<button data-act="applied" class="' + NS + '-ghost" title="Reload and show the result now">Changes are in</button>' +
@@ -1393,15 +1413,35 @@
       const check = async () => {
         const label = bar && bar.querySelector('.' + NS + '-waiting');
         if (!label || state.phase !== 'waiting') return;
-        const who = window.__aynaListening ? await window.__aynaListening().catch(() => 'unknown') : 'unknown';
-        let text = 'Sent — waiting for Claude to pick this up…';
-        if (who === 'picked-up') text = 'Claude has picked this up — working on it…';
-        else if (who === 'none') text = 'Sent — but no Claude session is listening. Ask Claude to pick up your ayna review.';
-        else if (Date.now() - sentAt > 45000) text = 'Not picked up yet — press “Changes are in” if they have landed';
+        const listener = await window.__aynaListening?.().catch(() => null);
+        if (!label.isConnected) return;
+        const { status, tool, round } = listener ?? {};
+        const late = Date.now() - sentAt > 45000;
+        let text = 'Sent — waiting for pickup…';
+        let activity = CARD_STATE.waiting;
+        if (status === 'picked-up' || status === 'working') {
+          activity = tool ? 'Working · ' + agentName(tool) : 'Work in progress';
+          text = activity;
+          if (status === 'picked-up') {
+            text = tool ? agentName(tool) + (tool === 'user' ? ' have' : ' has') + ' picked this up — working on it…'
+                        : 'Round picked up — work in progress…';
+          }
+        } else if (status === 'none') {
+          text = 'Sent — no session is listening. Ask your agent to pick up this review.';
+        } else if (late) {
+          text = 'Not picked up yet — press “Changes are in” if they have landed';
+        } else if (tool && tool !== 'user') {
+          activity = 'Waiting for ' + agentName(tool);
+          text = 'Sent — waiting for ' + agentName(tool) + ' to pick this up…';
+        }
         label.textContent = text;
-        label.classList.toggle(NS + '-warn', who === 'none' || (who !== 'picked-up' && Date.now() - sentAt > 45000));
+        label.classList.toggle(NS + '-warn', status === 'none' || (late && status !== 'picked-up' && status !== 'working'));
+        const card = cards.at(-1);
+        if (card?.state === 'waiting' && card.round === round) {
+          card.el.querySelector('.' + NS + '-pill').textContent = activity;
+          updateActivity();
+        }
       };
-      clearInterval(state.listenTimer);
       state.listenTimer = setInterval(check, 2000);
       check();
       return;
@@ -1532,6 +1572,10 @@
       state.seq = Math.max(0, state.seq - 1);
       refreshCount();
       return null;
+    }
+    if (res?.n) {
+      pin.querySelector('b').textContent = res.n;
+      state.seq = Math.max(state.seq, res.n);
     }
     showPin(pin);
     bindPinRemoval(pin, res && res.id);
@@ -3324,10 +3368,10 @@
         ? 'approved'
         : c.status === 'rejected'
           ? 'needs work'
-          : c.status === 'in_progress'
-            ? 'Claude is on this'
+          : c.status === 'in_progress' || c.worker
+            ? (c.worker ? 'In progress · ' + agentName(c.worker) : 'In progress')
             : c.status === 'proposed'
-              ? 'Claude suggests'
+              ? (c.source === 'user' ? 'You suggest' : author(c.source).who + ' suggests')
               : 'comment ' + c.n;
     card.querySelector('.' + NS + '-text').textContent = c.comment;
     card.querySelector('.' + NS + '-when').textContent =
@@ -3619,8 +3663,8 @@
       e.clean
         ? { glyph: '✓', tone: 'good', text: 'No layout faults' }
         : { glyph: '!', tone: 'warn', text: plural(faultTotal(e.counts), 'fault') + ' found', detail: faultList(e.counts) },
-    claimed: (e) => ({ glyph: '↳', text: `Taken by ${e.by ?? 'someone'}`, detail: quote(noteOfTask.get(e.taskId)) }),
-    'picked-up': () => ({ glyph: '↳', text: 'Claude picked up the round' }),
+    claimed: (e) => ({ glyph: '↳', text: `Taken by ${agentName(e.tool ?? e.by)}`, detail: quote(noteOfTask.get(e.taskId)) }),
+    'picked-up': (e) => ({ glyph: '↳', text: e.by ? agentName(e.by) + ' picked up the round' : 'Round picked up' }),
     ready: (e) => ({ glyph: '•', tone: 'live', text: `${e.pending} still waiting` }),
     preview: (e) => ({ glyph: '◐', text: `${plural(e.variants?.length ?? 0, 'variant')} to try`, detail: e.selector ?? '' }),
     'preview-accepted': (e) => ({
@@ -3637,7 +3681,7 @@
     Three lanes is the honest count here. The user, Claude, and ayna — which is
     neither of them and is the only one making claims that can be checked.
   */
-  const LANE = { message: 'you', closed: 'you', audit: 'ayna', ready: 'ayna', claimed: 'ayna', 'picked-up': 'claude' };
+  const LANE = { message: 'you', closed: 'you', audit: 'ayna', ready: 'ayna', claimed: 'ayna' };
 
   /*
     The time on the wall, not since the log began.
@@ -3677,7 +3721,8 @@
     if (!text) return null;
 
     const said = e.event === 'message';
-    const lane = said && e.from !== 'user' ? 'claude' : LANE[e.event] ?? 'ayna';
+    const speaker = said || e.event === 'picked-up' || e.event === 'preview' ? actor(said ? e.from : e.by) : null;
+    const lane = speaker?.lane ?? LANE[e.event] ?? 'ayna';
     const row = document.createElement('div');
     row.className = NS + '-line';
     row.dataset.kind = said ? (e.from === 'user' ? 'you' : 'message') : e.event;
@@ -3689,11 +3734,12 @@
 
     const b = document.createElement('b');
     if (said) {
-      b.textContent = SPEAKER[lane];
+      row.dataset.author = e.from ?? '';
+      b.textContent = speaker.who;
     } else {
       row.dataset.step = '';
       if (tone) row.dataset.tone = tone;
-      row.title = t.textContent + ' · ' + (SPEAKER[lane] ?? lane);
+      row.title = t.textContent + ' · ' + (speaker?.who ?? SPEAKER[lane]);
       b.textContent = glyph ?? '·';
     }
 
@@ -3726,7 +3772,7 @@
   */
   const CARD_STATE = {
     drafting: 'Not sent yet',
-    waiting: 'Claude is working',
+    waiting: 'Awaiting pickup',
     ready: 'Your turn',
     approved: 'Approved',
     sentback: 'Sent back',
@@ -3839,13 +3885,13 @@
     else if (verdicts.length && verdicts.every((v) => v === 'approved')) setCard(card, 'approved');
   }
 
-  function item({ lane, text, detail, at, tone }) {
+  function item({ lane, who, text, detail, at, tone }) {
     const row = document.createElement('div');
     row.className = NS + '-item';
     row.dataset.lane = lane;
     if (tone) row.dataset.tone = tone;
     const b = document.createElement('b');
-    b.textContent = SPEAKER[lane];
+    b.textContent = who ?? SPEAKER[lane];
     const t = document.createElement('i');
     t.className = NS + '-at';
     t.textContent = at ? clock(at) : '';
@@ -4036,10 +4082,8 @@
       // A note being raised: it belongs to the round that has not been sent yet.
       if (e.status === 'proposed') {
         noteOfTask.set(e.taskId, e.comment);
-        // Claude's own suggestions, or a check's (the taste review files these).
-        const ours = e.source && e.source !== 'claude';
         const row = item({
-          lane: ours ? 'ayna' : 'claude', text: e.comment ?? '', at: e.at,
+          ...author(e.source), text: e.comment ?? '', at: e.at,
           detail: 'a suggestion · waiting for your word',
         });
         // Not the round's, so not in its card, where it would fold away unseen.
@@ -4056,8 +4100,7 @@
       if (myTab && e.tabId !== myTab) {
         // Signed by whoever wrote it. A note with no source is the user's own —
         // from another window, the CLI or an import — not the checker's.
-        const lane = e.source === 'claude' ? 'claude' : e.source && e.source !== 'user' ? 'ayna' : 'you';
-        const row = item({ lane, text: e.comment ?? '', at: e.at, detail: 'filed outside this window · in Tasks' });
+        const row = item({ ...author(e.source ?? 'user'), text: e.comment ?? '', at: e.at, detail: 'filed outside this window · in Tasks' });
         lines.appendChild(row);
         return true;
       }
@@ -4065,7 +4108,7 @@
       card.tasks.set(e.taskId, e.status ?? 'open');
       card.raised.add(e.taskId);
       cardOfTask.set(e.taskId, card);
-      const row = addToCard(card, item({ lane: 'you', text: e.comment ?? '', detail: pageOf(e.url), at: e.at }));
+      const row = addToCard(card, item({ ...author(e.source ?? 'user'), text: e.comment ?? '', detail: pageOf(e.url), at: e.at }));
       attachCrop(row, e.taskId);
       return true;
     }
@@ -4076,8 +4119,8 @@
       if (card?.tasks.has(e.taskId) || card === last) card?.tasks.set(e.taskId, e.status);
       const said = {
         approved: { lane: 'you', text: 'Approved', tone: 'good' },
-        in_progress: { lane: 'claude', text: 'Working on it' },
-        applied: { lane: 'claude', text: 'Done' },
+        in_progress: { ...actor(e.by), text: 'Working on it' },
+        applied: { ...actor(e.by), text: 'Done' },
         needs_confirmation: { lane: 'ayna', text: 'Needs your confirmation', tone: 'warn' },
         obsolete: { lane: 'ayna', text: 'No longer needed' },
       }[e.status];
@@ -4114,13 +4157,21 @@
       return true;
     }
 
+    if (e.event === 'picked-up') {
+      const card = roundCard(e.round);
+      if (card?.state === 'waiting') {
+        card.el.querySelector('.' + NS + '-pill').textContent = e.by ? 'Working · ' + agentName(e.by) : 'Work in progress';
+        updateActivity();
+      }
+    }
+
     if (e.event === 'applied') {
       const card = roundCard(e.round);
       if (!card) return false;
       const how = { user: 'you said the changes are in', 'file-change': 'noticed from the edits' }[e.via] ?? '';
       const files = e.files ?? [];
       const row = addToCard(card, item({
-        lane: 'claude', at: e.at, detail: how,
+        ...actor(e.by), at: e.at, detail: how,
         text: files.length ? 'Finished · ' + plural(files.length, 'file') : 'Finished',
       }));
       if (files.length) row.appendChild(fileList(e.key, files));
@@ -4180,7 +4231,7 @@
       !('step' in row.dataset) &&
       prev?.classList.contains(NS + '-line') &&
       !('step' in prev.dataset) &&
-      prev.dataset.kind === row.dataset.kind
+      prev.dataset.kind === row.dataset.kind && prev.dataset.author === row.dataset.author
     ) {
       row.classList.add(NS + '-cont');
     }
@@ -4261,9 +4312,12 @@
   /** The Activity button's dot: whose move it is, when that is anyone's. */
   function updateActivity() {
     if (!bar) return;
-    const state = cards.at(-1)?.state;
+    const card = cards.at(-1);
+    const state = card?.state;
     bar.dataset.activity = state === 'ready' || state === 'waiting' ? state : '';
-    const label = { ready: 'Activity — your turn', waiting: 'Activity — Claude is working' }[state] ?? 'Activity';
+    let label = 'Activity';
+    if (state === 'ready') label += ' — your turn';
+    if (state === 'waiting') label += ' — ' + card.el.querySelector('.' + NS + '-pill').textContent;
     bar.querySelector('[data-act=activity]')?.setAttribute('aria-label', label);
   }
 
@@ -4316,7 +4370,7 @@
       const dot = document.createElement('i');
       dot.style.background = agentColour(a.agent);
       const name = document.createElement('b');
-      name.textContent = a.agent;
+      name.textContent = a.tool ? agentName(a.tool) : a.agent;
       const what = document.createElement('span');
       what.textContent = a.tasks.length ? a.tasks.map((t) => t.id).join(', ') : doing;
       chip.title =
@@ -4370,6 +4424,15 @@
     if (!events || !events.length) return;
     // A verdict on carried-over work changes what the earlier line owes.
     if (events.some((e) => e.event === 'task')) pumpEarlier();
+    if (events.some(e => e.event === 'task' && e.status === 'proposed')) {
+      const count = await window.__aynaCount?.().catch(() => null);
+      if (count > state.seq) {
+        state.seq = count;
+        refreshCount();
+      }
+      await refreshTaskCount();
+      if (state.phase === 'review') await renderReview();
+    }
 
     const lines = consoleEl.querySelector('.' + NS + '-console-lines');
     // Only follow the tail when the reader is already at it; yanking someone back
@@ -4464,7 +4527,7 @@
       '</div>' +
       '<div class="' + NS + '-console-say">' +
         '<div class="' + NS + '-say-box">' +
-          '<input placeholder="Message Claude" />' +
+          '<input placeholder="Write a message" />' +
           '<button data-act="say" title="Send (Enter)" aria-label="Send">↑</button>' +
         '</div>' +
       '</div>';
@@ -4649,7 +4712,7 @@
         */
         const notable = t.status !== 'open';
         row.querySelector('.' + NS + '-task-meta').textContent = [
-          notable ? t.status.replace(/_/g, ' ') : '',
+          t.status === 'proposed' ? 'Suggested by ' + author(t.source).who : notable ? t.status.replace(/_/g, ' ') : '',
           t.kind && t.kind !== 'comment' ? t.kind : '',
         ].filter(Boolean).join(' · ');
         list.appendChild(row);

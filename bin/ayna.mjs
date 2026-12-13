@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 import { parseArgs } from 'node:util';
-import { readdir, mkdir, access, readFile, writeFile, rm, stat } from 'node:fs/promises';
+import { readdir, mkdir, access, readFile, writeFile, rm, stat, link } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { identify, describeAgent } from '../src/agent.mjs';
+import { listenerCursor } from '../src/review-actors.mjs';
 import { loadConfig, writeConfig } from '../src/config.mjs';
 import { serveStatic } from '../src/server.mjs';
 import { startTarget } from '../src/target.mjs';
@@ -51,7 +53,7 @@ ${bold('TASKS')}
   events      What happened since a cursor; --follow to stream (survives every process)
   watch       Announce work as it appears; outlives any window (run under a monitor)
 
-${bold('REVIEW')} — you point, Claude fixes
+${bold('REVIEW')} — you point, your agent fixes
   annotate    Open the page so you can click, comment, attach images, reorder
   comments    What was marked up (--json for the full payload)
   status      Phase of the open review: commenting / awaiting-claude / reviewing
@@ -585,7 +587,7 @@ async function main() {
         // as an array. A proposal is about one element.
         selector: [values.selector].flat()[0] ?? null,
         url: values.url ?? cfg.target.url ?? null,
-        source: 'claude',
+        source: identify().tool,
       });
       if (values.json) console.log(JSON.stringify(task, null, 2));
       else ok(`proposed ${task.id} — waiting for the user`);
@@ -930,6 +932,7 @@ async function main() {
       const previewId = `pv-${Date.now().toString(36)}`;
       const seq = appendEvent(db, {
         event: 'preview',
+        by: identify().tool,
         previewId,
         selector,
         variants: css.map((c, i) => ({ css: c, label: labels[i] ?? `variant ${i + 1}` })),
@@ -1023,7 +1026,6 @@ async function main() {
 
     case 'agents': {
       const { openSessions } = await import('../src/sessions.mjs');
-      const { identify, describeAgent } = await import('../src/agent.mjs');
       const { openStore, isPending } = await import('../src/tasks.mjs');
 
       const sessions = await openSessions(PROJECT);
@@ -1084,7 +1086,7 @@ async function main() {
 
       const { openDb, appendEvent } = await import('../src/db.mjs');
       const db = await openDb(PROJECT);
-      const seq = appendEvent(db, { event: 'message', from: 'claude', text });
+      const seq = appendEvent(db, { event: 'message', from: identify().tool, text });
 
       // Same honesty as `preview`: "it is on the page now" was printed with no
       // page open, which is the one thing a progress message must never do.
@@ -1277,7 +1279,7 @@ async function main() {
         console.log(JSON.stringify(t, null, 2));
         return;
       }
-      const updated = await store.update(id, { status: wanted }, values.note);
+      const updated = await store.update(id, { status: wanted }, values.note, { by: identify().tool });
       if (!updated) throw new Error(`no such task: ${id}`);
       ok(`${id} → ${wanted}`);
       return;
@@ -1631,7 +1633,7 @@ async function main() {
       if (values.json) say(`opened ${server.url}`);
       else ok(`opened ${server.url}`);
       say('click anything to comment · paste an image to attach a reference');
-      say('press "Send to Claude" in the page when you are done');
+      say('press "Send" in the page when you are done');
 
       // Written before we block, so `ayna applied` and `ayna status` can find this
       // session while the window is still open.
@@ -1712,7 +1714,7 @@ async function main() {
           'the annotate window is gone — nothing will read this. Start a new review with `ayna annotate`.',
         );
       }
-      await writeFile(path.join(session.dir, 'applied'), String(Date.now()));
+      await writeFile(path.join(session.dir, 'applied'), JSON.stringify({ by: identify().tool }));
       ok('told the open window to refresh — waiting for the user to approve');
 
       /*
@@ -1725,7 +1727,7 @@ async function main() {
         so the loop cannot be dropped by forgetting a step.
       */
       if (values['no-wait']) return;
-      await followSession(path.join(session.dir, 'status.json'), SESSION_DIR, { settle: true });
+      await followSession(path.join(session.dir, 'status.json'), { settle: true });
       return;
     }
 
@@ -1741,7 +1743,7 @@ async function main() {
         console.log(JSON.stringify({ phase: 'stale', done: true }));
         return;
       }
-      await followSession(path.join(session.dir, 'status.json'), SESSION_DIR);
+      await followSession(path.join(session.dir, 'status.json'));
       return;
     }
 
@@ -2109,8 +2111,8 @@ async function liveWindow() {
  * phase is still `awaiting-claude` from the round just handled, and returning on
  * that would be answering our own question.
  */
-async function followSession(statusFile, sessionDir, { settle = false } = {}) {
-  const stopListening = await listen();
+async function followSession(statusFile, { settle = false } = {}) {
+  const stopListening = await listen(path.dirname(statusFile));
   try {
     return await follow(statusFile, { settle });
   } finally {
@@ -2127,14 +2129,11 @@ async function followSession(statusFile, sessionDir, { settle = false } = {}) {
   row in the cursors table, and the window takes a fresh row as proof that
   someone will hear the next Send. See listenerOf in src/annotate.mjs.
 */
-async function listen() {
+async function listen(outDir) {
   try {
-    const [{ openDb, writeCursor, latestSeq }, { identify }] = await Promise.all([
-      import('../src/db.mjs'),
-      import('../src/agent.mjs'),
-    ]);
+    const { openDb, writeCursor, latestSeq } = await import('../src/db.mjs');
     const db = await openDb(PROJECT);
-    const consumer = `listen:${identify().agentId}`;
+    const consumer = listenerCursor(outDir, identify());
     const beat = () => {
       try {
         writeCursor(db, consumer, latestSeq(db));
@@ -2163,7 +2162,17 @@ async function markPickedUp() {
   if (!session) return;
   const status = JSON.parse(await readFile(path.join(session.dir, 'status.json'), 'utf8').catch(() => '{}'));
   if (status.phase !== 'awaiting-claude') return;
-  await writeFile(path.join(session.dir, 'picked-up'), String(Date.now())).catch(() => {});
+  const file = path.join(session.dir, 'picked-up');
+  const temp = file + '.' + process.pid;
+  try {
+    await writeFile(temp, JSON.stringify({ round: status.round, by: identify().tool }));
+    // Publish only a complete marker. The first reader owns this pickup.
+    await link(temp, file);
+  } catch (err) {
+    if (err.code !== 'EEXIST' && err.code !== 'ENOENT') throw err;
+  } finally {
+    await rm(temp, { force: true });
+  }
 }
 
 async function follow(statusFile, { settle = false } = {}) {

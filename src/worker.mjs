@@ -166,7 +166,7 @@ export async function work({
 
     const task = open[0];
     tried.add(task.id);
-    const claimed = await store.claim(task.id, owner);
+    const claimed = await store.claim(task.id, owner, { tool: brain.name });
     if (!claimed) {
       // Somebody else got there first. That is the mechanism working.
       onEvent({ event: 'skipped', taskId: task.id, why: 'claimed by someone else' });
@@ -184,7 +184,7 @@ export async function work({
         }
       }
 
-      await store.update(task.id, { status: 'in_progress' }, `${owner} picked it up`);
+      await store.update(task.id, { status: 'in_progress' }, `${owner} picked it up`, { by: brain.name });
       onEvent({ event: 'working', taskId: task.id, by: owner, comment: claimed.comment });
 
       const result = await runBrain(brain, promptFor(claimed, { url: claimed.url }), { cwd: projectDir });
@@ -209,7 +209,7 @@ export async function work({
         }
       }
 
-      await store.update(task.id, { status: 'applied' }, note);
+      await store.update(task.id, { status: 'applied' }, note, { by: brain.name });
       onEvent({ event: 'applied', taskId: task.id, by: owner, outcome, note });
       done.push({ id: task.id, outcome, note });
     } finally {

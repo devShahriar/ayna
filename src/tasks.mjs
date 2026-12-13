@@ -218,7 +218,7 @@ export async function openStore(projectDir, { db: given } = {}) {
     task was raised in: a note carried over from yesterday's review is judged in
     today's, and that verdict belongs in today's activity.
   */
-  async function update(id, patch, note, { tabId = null } = {}) {
+  async function update(id, patch, note, { tabId = null, by = null } = {}) {
     const current = db.prepare('SELECT * FROM tasks WHERE id = ?').get(id);
     if (!current) return null;
 
@@ -237,7 +237,7 @@ export async function openStore(projectDir, { db: given } = {}) {
         db.prepare('INSERT INTO task_history (task_id, at, status, note) VALUES (?, ?, ?, ?)').run(
           id, now, patch.status, note ?? null,
         );
-        appendEvent(db, { event: 'task', taskId: id, tabId, status: patch.status, ...(note ? { note } : {}) });
+        appendEvent(db, { event: 'task', taskId: id, tabId, status: patch.status, ...(by ? { by } : {}), ...(note ? { note } : {}) });
       }
     });
     return read(id);
@@ -251,23 +251,23 @@ export async function openStore(projectDir, { db: given } = {}) {
    * same work twice. The lease expires so a worker that dies does not take the
    * task with it.
    */
-  async function claim(id, owner, { leaseMs = 10 * 60 * 1000 } = {}) {
+  async function claim(id, owner, { leaseMs = 10 * 60 * 1000, tool = null } = {}) {
     const now = Date.now();
     const won = transact(db, () => {
       const info = db
         .prepare(
-          'UPDATE tasks SET claimed_by = ?, claim_expires_at = ? ' +
+          "UPDATE tasks SET claimed_by = ?, claim_expires_at = ?, extra = json_patch(COALESCE(extra, '{}'), json_object('claimedTool', ?)) " +
             'WHERE id = ? AND (claimed_by IS NULL OR claim_expires_at < ?)',
         )
-        .run(owner, now + leaseMs, id, now);
-      if (info.changes) appendEvent(db, { event: 'claimed', taskId: id, by: owner });
+        .run(owner, now + leaseMs, tool, id, now);
+      if (info.changes) appendEvent(db, { event: 'claimed', taskId: id, by: owner, ...(tool ? { tool } : {}) });
       return info.changes > 0;
     });
     return won ? read(id) : null;
   }
 
   async function release(id) {
-    db.prepare('UPDATE tasks SET claimed_by = NULL, claim_expires_at = NULL WHERE id = ?').run(id);
+    db.prepare("UPDATE tasks SET claimed_by = NULL, claim_expires_at = NULL, extra = json_remove(extra, '$.claimedTool') WHERE id = ?").run(id);
     return read(id);
   }
 
