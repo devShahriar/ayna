@@ -983,7 +983,7 @@
       box-shadow: 0 2px 8px rgba(0,0,0,.3); cursor: pointer; user-select: none;
     }
     /* Hover is where it says what clicking will do: remove it. */
-    .${NS}-pin:hover { background: var(--ayna-bad, #e0685f); color: var(--ayna-on-bad, #0a0a0a); }
+    .${NS}-pin:hover:not(:has(.${NS}-pin-edit:hover)) { background: var(--ayna-bad, #e0685f); color: var(--ayna-on-bad, #0a0a0a); }
     .${NS}-rev {
       position: absolute; z-index: 2147483638; pointer-events: none;
       /*
@@ -1115,8 +1115,20 @@
        is to the machine — it gets the same floor as the rest. */
     .${NS}-card .${NS}-when { color: var(--ayna-dim, rgba(255,255,255,.46)); font-size: 12px; margin-bottom: 10px; }
     .${NS}-pin i { font-style: normal; display: none; }
-    .${NS}-pin:hover b { display: none; }
-    .${NS}-pin:hover i { display: inline; }
+    .${NS}-pin:hover:not(:has(.${NS}-pin-edit:hover)) b { display: none; }
+    .${NS}-pin:hover:not(:has(.${NS}-pin-edit:hover)) i { display: inline; }
+    /* Its own target, because clicking the pin removes the comment. */
+    .${NS}-pin-edit {
+      position: absolute; left: 28px; top: 0; width: 24px; height: 24px; padding: 0;
+      border: 0; border-radius: 999px; display: none; cursor: pointer;
+      background: var(--ayna-surface, #17171a); color: var(--ayna-text, #f4f2ef);
+      font: 600 13px/24px -apple-system, system-ui, sans-serif; text-align: center;
+      box-shadow: 0 2px 8px rgba(0,0,0,.3);
+    }
+    /* The gap between the two is part of the pin, so the hover survives crossing it. */
+    .${NS}-pin[data-id]::after { content: ''; position: absolute; left: 24px; top: 0; width: 4px; height: 24px; }
+    .${NS}-pin[data-id]:hover .${NS}-pin-edit { display: block; }
+    .${NS}-pin-edit:hover { background: var(--ayna-accent, #de9446); color: var(--ayna-on-accent, #0a0a0a); }
     /*
       Registered so it computes to pixels. Its value is the rail's clamp() of
       the window, and unregistered, getComputedStyle handed that back as text —
@@ -1547,7 +1559,9 @@
     pin.className = NS + '-pin';
     pin.setAttribute('data-ayna', '1');
     if (held) pin.style.visibility = 'hidden';
-    pin.innerHTML = '<b></b><i>×</i>';
+    pin.innerHTML =
+      '<b></b><i>×</i>' +
+      '<button type="button" class="' + NS + '-pin-edit" title="Edit this comment" aria-label="Edit this comment">✎</button>';
     pin.querySelector('b').textContent = String(n);
     pin.title = 'Click to remove this comment';
     pin.style.left = r.x + 'px';
@@ -1579,26 +1593,114 @@
     }
     showPin(pin);
     bindPinRemoval(pin, res && res.id);
+    bindPinEdit(pin, res && res.id);
     return res;
   }
 
   function bindPinRemoval(pin, id) {
     if (!id) return;
+    pin.dataset.id = String(id);
     pin.addEventListener('click', async (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
-      const res = await window.__aynaRemove(id);
-      if (!res || !res.ok) return;
-      pin.remove();
-      state.pins = state.pins.filter((p) => p !== pin);
-      state.seq = res.count;
-      refreshTaskCount();
-      // Renumber what's left so the pins match the list Claude receives.
-      state.pins.forEach((p, i) => {
-        const label = p.querySelector('b');
-        if (label) label.textContent = String(i + 1);
-      });
-      refreshCount();
+      await removeComment(id);
+    });
+  }
+
+  async function removeComment(id) {
+    const res = await window.__aynaRemove(id);
+    if (!res || !res.ok) return false;
+    const pin = state.pins.find((p) => p.dataset.id === String(id));
+    pin?.remove();
+    state.pins = state.pins.filter((p) => p !== pin);
+    state.seq = res.count;
+    refreshTaskCount();
+    // Renumber what's left so the pins match the list Claude receives.
+    state.pins.forEach((p, i) => {
+      const label = p.querySelector('b');
+      if (label) label.textContent = String(i + 1);
+    });
+    refreshCount();
+    return true;
+  }
+
+  function bindPinEdit(pin, id) {
+    const button = pin.querySelector('.' + NS + '-pin-edit');
+    if (!id) {
+      button.remove();
+      return;
+    }
+    button.addEventListener('click', async (ev) => {
+      // The pin removes on click; don't let this reach it.
+      ev.preventDefault();
+      ev.stopPropagation();
+      const mine = (await window.__aynaList().catch(() => [])).find((c) => c.id === id);
+      if (!mine) return;
+      const r = pin.getBoundingClientRect();
+      openEditor(mine, { x: r.left + scrollX, y: r.top + scrollY, width: r.width, height: r.height });
+    });
+  }
+
+  // Highlight a comment's element (or framed area), scrolled into view; returns its rect.
+  function selectTarget(c) {
+    const el = c.kind === 'region' ? null : findTarget(c);
+    if (el && !isOurs(el)) {
+      const v = el.getBoundingClientRect();
+      if (v.bottom < barZone().bottom || v.top > viewportH()) el.scrollIntoView({ block: 'center', behavior: 'instant' });
+      place(el);
+      // The picking hints do nothing while editing.
+      if (tag) {
+        tag.innerHTML = '<b></b><i></i>';
+        tag.querySelector('b').textContent = describe(el);
+        tag.querySelector('i').textContent = 'editing comment ' + (c.n ?? '');
+      }
+      return rectOf(el);
+    }
+    const r = c.rect;
+    if (!r) return null;
+    if (r.y + r.height < scrollY || r.y > scrollY + viewportH()) {
+      window.scrollTo({ top: Math.max(0, r.y - 120), behavior: 'instant' });
+    }
+    placeRect(r);
+    if (tag) tag.style.display = 'none';
+    return r;
+  }
+
+  function openEditor(c, rect) {
+    closePopover();
+    closePanel();
+    state.picking = false;
+    rect = selectTarget(c) ?? rect;
+    pop = document.createElement('div');
+    pop.className = NS + '-pop';
+    pop.setAttribute('data-ayna', '1');
+    pop.dataset.edit = String(c.id);
+    pop.innerHTML =
+      '<div class="' + NS + '-body">' +
+      '<textarea></textarea>' +
+      '<div class="' + NS + '-hint" data-role="edit-hint">Editing comment ' + (c.n ?? '') + ' · it has not been sent yet</div>' +
+      '</div>' +
+      '<div class="' + NS + '-row">' +
+      '<span class="' + NS + '-esc">Esc to cancel</span>' +
+      '<button class="' + NS + '-cancel">Cancel</button>' +
+      '<button class="' + NS + '-save">Save</button>' +
+      '</div>';
+    const ta = pop.querySelector('textarea');
+    ta.value = c.comment ?? '';
+    document.documentElement.appendChild(pop);
+    placeFloating(pop, rect ?? { x: scrollX + 24, y: scrollY + 24, width: 0, height: 0 });
+    ta.focus();
+    ta.setSelectionRange(ta.value.length, ta.value.length);
+
+    pop.querySelector('.' + NS + '-cancel').addEventListener('click', () => closePopover());
+    pop.querySelector('.' + NS + '-save').addEventListener('click', async () => {
+      const res = await window.__aynaEdit(c.id, ta.value).catch(() => null);
+      if (!res || !res.ok) {
+        const hint = pop?.querySelector('[data-role=edit-hint]');
+        if (hint) hint.textContent = 'Not saved: ' + ((res && res.reason) || 'the window did not answer');
+        return;
+      }
+      closePopover();
     });
   }
 
@@ -1697,12 +1799,27 @@
   function place(el) {
     if (!hl) return;
     const r = rectOf(el);
+    placeRect(r);
+    showTag(el, r);
+  }
+
+  function placeRect(r) {
+    if (!hl) return;
     hl.style.display = 'block';
     hl.style.left = r.x + 'px';
     hl.style.top = r.y + 'px';
     hl.style.width = r.width + 'px';
     hl.style.height = r.height + 'px';
-    showTag(el, r);
+  }
+
+  // A comment's element, if its selector still matches; selectors may not survive a rewrite.
+  function findTarget(c) {
+    if (!c.selector) return null;
+    try {
+      return document.querySelector(c.selector);
+    } catch {
+      return null;
+    }
   }
 
   function hide() {
@@ -3139,15 +3256,8 @@
   }
 
   function anchorFor(c) {
-    if (c.selector) {
-      try {
-        const el = document.querySelector(c.selector);
-        if (el) return rectOf(el);
-      } catch {
-        // Selector may not survive a structural rewrite; fall back to the rect.
-      }
-    }
-    return c.rect;
+    const el = findTarget(c);
+    return el ? rectOf(el) : c.rect;
   }
 
   /*
@@ -4072,6 +4182,9 @@
     return acts;
   }
 
+  const draftRow = (card, taskId) =>
+    card?.body.querySelector('[data-task="' + CSS.escape(String(taskId)) + '"]') ?? null;
+
   const roundCard = (round) => [...cards].reverse().find((c) => c.round === round) ?? cards.at(-1) ?? null;
 
   /** Draw one event. Returns false for anything the rail does not show. */
@@ -4109,12 +4222,33 @@
       card.raised.add(e.taskId);
       cardOfTask.set(e.taskId, card);
       const row = addToCard(card, item({ ...author(e.source ?? 'user'), text: e.comment ?? '', detail: pageOf(e.url), at: e.at }));
+      row.dataset.task = e.taskId;
       attachCrop(row, e.taskId);
       return true;
     }
 
+    // Update the draft row in place rather than adding a second line.
+    if (e.event === 'note-edited') {
+      noteOfTask.set(e.taskId, e.comment);
+      const text = draftRow(cardOfTask.get(e.taskId), e.taskId)?.querySelector(':scope > span');
+      if (text) text.textContent = e.comment ?? '';
+      return false;
+    }
+
     if (e.event === 'task') {
       const card = cardOfTask.get(e.taskId) ?? last;
+      // A draft that will no longer go out leaves the card, rather than reading "No longer needed".
+      if (e.status === 'obsolete' && card?.state === 'drafting' && card.raised.has(e.taskId)) {
+        draftRow(card, e.taskId)?.remove();
+        card.tasks.delete(e.taskId);
+        card.raised.delete(e.taskId);
+        cardOfTask.delete(e.taskId);
+        if (!card.tasks.size) {
+          card.el.remove();
+          cards.splice(cards.indexOf(card), 1);
+        }
+        return false;
+      }
       const note = quote(noteOfTask.get(e.taskId));
       if (card?.tasks.has(e.taskId) || card === last) card?.tasks.set(e.taskId, e.status);
       const said = {
@@ -4696,14 +4830,7 @@
           '<span class="' + NS + '-dot"></span>' +
           '<span class="' + NS + '-task-text"><span class="' + NS + '-t"></span>' +
           '<div class="' + NS + '-task-meta"></div></span>' +
-          (t.status === 'approved'
-            ? ''
-            : '<span class="' + NS + '-task-acts">' +
-              '<button data-act="ok" title="Looks right" aria-label="Looks right">✓</button>' +
-              // ↺ reads as undo or reopen, which is a different thing entirely
-              // from "this still needs work".
-              '<button data-act="no" class="' + NS + '-no" title="Needs work" ' +
-              'aria-label="Needs work">✕</button></span>');
+          taskActs(t);
         row.querySelector('.' + NS + '-t').textContent = t.comment || '(no text)';
         /*
           Only say the status when it is worth saying. Every row read "open"
@@ -4743,18 +4870,36 @@
           if (state.phase === 'review') renderReview().then(updateReviewBar);
           refreshTaskCount();
         });
+        row.querySelector('[data-act=edit]')?.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          openEditor(t, t.rect);
+        });
+        row.querySelector('[data-act=remove]')?.addEventListener('click', async (ev) => {
+          ev.stopPropagation();
+          await removeComment(t.id);
+          closePanel();
+          togglePanel();
+        });
       }
     }
   }
 
+  // Unsent notes can be edited or removed; only work Claude has had gets a verdict.
+  function taskActs(t) {
+    if (t.status === 'approved') return '';
+    const button = (act, label, glyph, no) =>
+      '<button data-act="' + act + '"' + (no ? ' class="' + NS + '-no"' : '') +
+      ' title="' + label + '" aria-label="' + label + '">' + glyph + '</button>';
+    return '<span class="' + NS + '-task-acts">' +
+      (t.sent
+        ? button('ok', 'Looks right', '✓') + button('no', 'Needs work', '✕', true)
+        : button('edit', 'Edit this comment', '✎') + button('remove', 'Remove this comment', '✕', true)) +
+      '</span>';
+  }
+
   /** Scroll to a task's element and make it obvious which one it is. */
   function revealOnPage(t) {
-    let el = null;
-    try {
-      el = t.selector ? document.querySelector(t.selector) : null;
-    } catch {
-      el = null;
-    }
+    const el = findTarget(t);
     if (el) {
       el.scrollIntoView({ block: 'center', behavior: 'smooth' });
       el.classList.add(NS + '-flash');

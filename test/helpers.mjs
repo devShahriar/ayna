@@ -1,4 +1,4 @@
-import { mkdtemp, rm, mkdir, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, mkdir, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -82,3 +82,12 @@ export async function eventually(check, { timeout = 5000, interval = 50, message
     await new Promise((r) => setTimeout(r, interval));
   }
 }
+
+// The Tasks button's count, which updates once a comment is stored.
+export const saved = (page, n) =>
+  page.waitForSelector(`[data-act=tasks][aria-label="Tasks, ${n} pending"]`, { state: 'attached', timeout: 10000 });
+
+export const phaseOf = async (out) => JSON.parse(await readFile(path.join(out, 'status.json'), 'utf8')).phase;
+
+// The window has sent its round and is waiting for the agent.
+export const sent = (out) => eventually(async () => (await phaseOf(out)) === 'awaiting-claude', { timeout: 10000 });

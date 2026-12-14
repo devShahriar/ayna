@@ -544,6 +544,8 @@ export async function runAnnotate({
       sourceCandidates: t.sourceCandidates ?? [],
       rounds: [],
       resumed: earlier,
+      // Tasks from before drafts were recorded may have been worked; they keep their verdict.
+      sent: !t.draft,
     });
   }
   if (store) {
@@ -551,9 +553,11 @@ export async function runAnnotate({
     resumed = comments.length;
   }
 
+  const commentDir = (id) => path.join(outDir, `comment-${String(id).padStart(2, '0')}`);
+
   await page.exposeFunction('__aynaSubmit', async (payload) => {
     const id = nextId++;
-    const dir = path.join(outDir, `comment-${String(id).padStart(2, '0')}`);
+    const dir = commentDir(id);
     await mkdir(dir, { recursive: true });
 
     // Crop the exact region the user pointed at, with a little breathing room.
@@ -607,6 +611,8 @@ export async function runAnnotate({
       */
       status: 'open',
       rounds: [],
+      // Set when a round carries it; until then there is nothing to judge.
+      sent: false,
       // 'comment' is a note about an element; 'move' is a reorder the user
       // performed in the page and wants reflected in the source.
       kind: payload.kind ?? 'comment',
@@ -642,6 +648,7 @@ export async function runAnnotate({
             twice.
           */
           legacyKey: `${path.basename(outDir)}#${record.id}`,
+          draft: true,
           tabId,
           url: record.url,
           kind: record.kind,
@@ -672,13 +679,34 @@ export async function runAnnotate({
   await page.exposeFunction('__aynaRemove', async (id) => {
     const idx = comments.findIndex((c) => c.id === id);
     if (idx === -1) return { ok: false, count: comments.length };
-    comments.splice(idx, 1);
+    const [gone] = comments.splice(idx, 1);
     // Keep display numbering contiguous after a removal.
     comments.forEach((c, i) => {
       c.n = i + 1;
     });
-    await writeStatus();
+    // Settle the task too, or the queue keeps asking for it.
+    await setStatus(gone, 'obsolete', 'removed by the user');
+    await Promise.all([writeManifest(), writeStatus()]);
     return { ok: true, count: comments.length };
+  });
+
+  // Text only, and only before Send: Claude may already be working from the old words.
+  await page.exposeFunction('__aynaEdit', async (id, text) => {
+    const c = comments.find((x) => x.id === id);
+    if (!c) return { ok: false, reason: 'that comment is gone' };
+    if (c.sent) return { ok: false, reason: 'already sent — add a new comment instead' };
+    const comment = String(text ?? '').trim();
+    if (!comment) return { ok: false, reason: 'a comment needs some text' };
+    if (comment === c.comment) return { ok: true, comment };
+    c.comment = comment;
+    if (store && c.taskId) await store.update(c.taskId, { comment }, null, { tabId });
+    mirrorTask(c, { comment });
+    emit({ event: 'note-edited', taskId: noteKey(c), comment });
+    await Promise.all([
+      writeFile(path.join(commentDir(c.id), 'comment.json'), JSON.stringify(c, null, 2)).catch(() => {}),
+      writeManifest(),
+    ]);
+    return { ok: true, comment };
   });
 
   // Phase is the contract between the browser, Node, and Claude:
@@ -930,7 +958,16 @@ export async function runAnnotate({
     try {
       baseline = null;
       pickup = null;
-      roundNotes.set(round, comments.filter((c) => c.status !== 'approved').map((c) => c.id));
+      const carried = comments.filter((c) => c.status !== 'approved');
+      roundNotes.set(round, carried.map((c) => c.id));
+      await Promise.all(
+        carried
+          .filter((c) => !c.sent)
+          .map((c) => {
+            c.sent = true;
+            return store && c.taskId ? store.update(c.taskId, { draft: false }) : null;
+          }),
+      );
       // Read before anyone edits, and before Claude hears there is anything to do.
       roundEdits.clear();
       const [before, snapshot] = await Promise.all([
@@ -1319,6 +1356,7 @@ export async function runAnnotate({
       rect: c.rect,
       status: c.status,
       url: c.url,
+      sent: c.sent,
     }));
   });
 
@@ -1329,6 +1367,8 @@ export async function runAnnotate({
     if (!c || !['approved', 'rejected', 'open'].includes(status)) {
       return { ok: false };
     }
+    // No verdict on work Claude hasn't had.
+    if (status !== 'open' && !c.sent) return { ok: false, reason: 'not sent yet' };
     /*
       The same verdict twice is one verdict.
 
@@ -1399,7 +1439,7 @@ export async function runAnnotate({
   await page.exposeFunction('__aynaApproveAll', async () => {
     let n = 0;
     for (const c of comments) {
-      if (c.status !== 'approved') {
+      if (c.status !== 'approved' && c.sent) {
         c.rounds.push({ round, status: 'approved', via: 'approve-all' });
         await setStatus(c, 'approved');
         n += 1;
