@@ -1,6 +1,6 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFile, readFile, mkdir } from 'node:fs/promises';
+import { writeFile, readFile, mkdir, lstat, symlink, unlink } from 'node:fs/promises';
 import path from 'node:path';
 
 import { loadConfig, DEFAULT_CONFIG } from '../src/config.mjs';
@@ -129,32 +129,88 @@ describe('snapshot / restore', () => {
     }
   });
 
-  test('ignores .git, node_modules, and .ayna during snapshot and protects .git during restore', async () => {
+  test('a project root keeps the latest excluded state at every depth across restores', async (t) => {
     const { dir, dispose } = await tempDir();
-    try {
-      const target = path.join(dir, 'repo');
-      await mkdir(path.join(target, '.git'), { recursive: true });
-      await writeFile(path.join(target, '.git', 'HEAD'), 'ref: refs/heads/main');
-      await mkdir(path.join(target, 'node_modules', 'dep'), { recursive: true });
-      await writeFile(path.join(target, 'node_modules', 'dep', 'index.js'), 'export {}');
-      await fixtureSite(target);
-
-      const snap = path.join(dir, 'snap');
-      await snapshot(target, snap);
-
-      const { existsSync } = await import('node:fs');
-      assert.equal(existsSync(path.join(snap, '.git')), false, '.git should not be snapshotted');
-      assert.equal(existsSync(path.join(snap, 'node_modules')), false, 'node_modules should not be snapshotted');
-      assert.equal(existsSync(path.join(snap, 'index.html')), true, 'app files are snapshotted');
-
-      await writeFile(path.join(target, 'styles.css'), 'body{background:blue}');
-      await restore(snap, target);
-
-      assert.equal(existsSync(path.join(target, '.git', 'HEAD')), true, '.git was not wiped by restore');
-      assert.match(await readFile(path.join(target, 'styles.css'), 'utf8'), /system-ui/);
-    } finally {
-      await dispose();
+    t.after(dispose);
+    const target = path.join(dir, 'repo');
+    const snap = path.join(dir, 'snap');
+    const nested = path.join('packages', 'app', 'vendor', 'widget');
+    const ignored = ['.git', 'node_modules', '.ayna'];
+    const paths = [...ignored, ...ignored.map((name) => path.join(nested, name))];
+    for (const rel of paths) {
+      await mkdir(path.join(target, rel), { recursive: true });
+      await writeFile(path.join(target, rel, 'marker'), 'before');
     }
+    const source = path.join(target, nested, 'index.js');
+    await writeFile(source, 'original');
+    await snapshot(target, snap);
+    for (const rel of paths) {
+      await assert.rejects(lstat(path.join(snap, rel)), { code: 'ENOENT' });
+      await writeFile(path.join(target, rel, 'marker'), 'latest');
+    }
+    await writeFile(source, 'edited');
+    for (let i = 0; i < 2; i++) {
+      await restore(snap, target);
+      assert.equal(await readFile(source, 'utf8'), 'original');
+      for (const rel of paths) {
+        assert.equal(await readFile(path.join(target, rel, 'marker'), 'utf8'), 'latest');
+      }
+    }
+  });
+
+  test('keeps new parents of excluded entries and removes ordinary siblings', async (t) => {
+    const { dir, dispose } = await tempDir();
+    t.after(dispose);
+    const target = await fixtureSite(path.join(dir, 'ui'));
+    const inode = (await lstat(target, { bigint: true })).ino;
+    const snap = await snapshot(target, path.join(dir, 'snap'));
+    await unlink(path.join(target, 'index.html'));
+    const widget = path.join(target, 'new', 'widget');
+    await mkdir(path.join(widget, '.ayna'), { recursive: true });
+    await writeFile(path.join(widget, '.ayna', 'marker'), 'keep');
+    await writeFile(path.join(widget, '.git'), 'gitdir: fake');
+    await writeFile(path.join(widget, 'extra.js'), 'remove');
+    await fixtureSite(path.join(widget, 'build'));
+
+    await restore(snap, target);
+    assert.equal((await lstat(target, { bigint: true })).ino, inode);
+    assert.match(await readFile(path.join(target, 'index.html'), 'utf8'), /A headline/);
+    assert.equal(await readFile(path.join(widget, '.git'), 'utf8'), 'gitdir: fake');
+    assert.equal(await readFile(path.join(widget, '.ayna', 'marker'), 'utf8'), 'keep');
+    await assert.rejects(lstat(path.join(widget, 'extra.js')), { code: 'ENOENT' });
+    await assert.rejects(lstat(path.join(widget, 'build')), { code: 'ENOENT' });
+  });
+
+  test('removes a directory symlink without touching its destination', async (t) => {
+    const { dir, dispose } = await tempDir();
+    t.after(dispose);
+    const target = await fixtureSite(path.join(dir, 'ui'));
+    const snap = await snapshot(target, path.join(dir, 'snap'));
+    const outside = await fixtureSite(path.join(dir, 'outside'));
+    const link = path.join(target, 'link');
+    await symlink(outside, link, 'dir');
+    await restore(snap, target);
+    await assert.rejects(lstat(link), { code: 'ENOENT' });
+    assert.match(await readFile(path.join(outside, 'index.html'), 'utf8'), /A headline/);
+  });
+
+  test('refuses a file replacement that would destroy excluded state before any cleanup', async (t) => {
+    const { dir, dispose } = await tempDir();
+    t.after(dispose);
+    const target = await fixtureSite(path.join(dir, 'ui'));
+    const snap = await snapshot(target, path.join(dir, 'snap'));
+    const file = path.join(target, 'styles.css');
+    await unlink(file);
+    const protectedDir = path.join(file, 'nested', 'node_modules');
+    await mkdir(protectedDir, { recursive: true });
+    await writeFile(path.join(protectedDir, 'marker'), 'keep');
+    await writeFile(path.join(target, 'index.html'), 'edited');
+    await writeFile(path.join(file, 'extra'), 'added');
+
+    await assert.rejects(restore(snap, target), /styles\.css.*excluded/i);
+    assert.equal(await readFile(path.join(target, 'index.html'), 'utf8'), 'edited');
+    assert.equal(await readFile(path.join(file, 'extra'), 'utf8'), 'added');
+    assert.equal(await readFile(path.join(protectedDir, 'marker'), 'utf8'), 'keep');
   });
 });
 

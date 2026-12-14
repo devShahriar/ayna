@@ -1,9 +1,16 @@
-import { cp, rm, mkdir, readdir, readFile, writeFile, realpath, stat } from 'node:fs/promises';
+import { cp, lstat, mkdir, readdir, readFile, realpath, rm, rmdir, stat, unlink, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 
 const IGNORED_NAMES = new Set(['.git', 'node_modules', '.ayna']);
-const IGNORED_DIRS = /(^|[/\\])(\.git|node_modules|\.ayna)($|[/\\])/;
+
+function copyTree(from, to) {
+  return cp(from, to, {
+    recursive: true,
+    // Skipping a directory also skips its children. Always copy the root itself.
+    filter: (source) => source === from || !IGNORED_NAMES.has(path.basename(source)),
+  });
+}
 
 /**
  * Copy the target UI aside before an iteration edits it. Cheap insurance that does
@@ -12,10 +19,7 @@ const IGNORED_DIRS = /(^|[/\\])(\.git|node_modules|\.ayna)($|[/\\])/;
 export async function snapshot(targetDir, destDir) {
   await mkdir(path.dirname(destDir), { recursive: true });
   await rm(destDir, { recursive: true, force: true });
-  await cp(targetDir, destDir, {
-    recursive: true,
-    filter: (source) => !IGNORED_DIRS.test(path.relative(targetDir, source)),
-  });
+  await copyTree(targetDir, destDir);
   return destDir;
 }
 
@@ -69,27 +73,68 @@ export async function restoreSessionSnapshot({ backup, project, session }, reque
     throw new Error(`the snapshot target has moved or changed — ${recovery}`);
   }
   // Preserve the directory identity so another restore can still verify it.
-  await restore(backup, root, { keepRoot: true });
+  await restore(backup, root);
   return root;
 }
 
-/** Put the snapshot back, discarding whatever the iteration did. */
-export async function restore(snapshotDir, targetDir, { keepRoot = false } = {}) {
-  const resolvedTarget = path.resolve(targetDir);
-  const isRoot = resolvedTarget === process.cwd() || existsSync(path.join(resolvedTarget, '.git'));
-  if (keepRoot || isRoot) {
-    const entries = await readdir(resolvedTarget).catch(() => []);
-    for (const name of entries) {
-      if (IGNORED_NAMES.has(name)) continue;
-      await rm(path.join(resolvedTarget, name), { recursive: true, force: true });
-    }
-  } else {
-    await rm(targetDir, { recursive: true, force: true });
+async function lstatIfPresent(file) {
+  try {
+    return await lstat(file);
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw err;
+    return null;
   }
-  await cp(snapshotDir, targetDir, {
-    recursive: true,
-    filter: (source) => !IGNORED_DIRS.test(path.relative(snapshotDir, source)),
-  });
+}
+
+// Plan the whole cleanup before deleting anything. Return an excluded path, if
+// any, so its ancestors stay in place and a conflicting replacement can name it.
+async function planCleanup(dir, backup, removals) {
+  let excluded;
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const file = path.join(dir, entry.name);
+    if (IGNORED_NAMES.has(entry.name)) {
+      excluded = file;
+      continue;
+    }
+    if (entry.isDirectory()) {
+      const saved = backup && path.join(backup, entry.name);
+      const info = saved && await lstatIfPresent(saved);
+      const savedDir = info?.isDirectory() ? saved : null;
+      const nested = await planCleanup(file, savedDir, removals);
+      if (nested && info && !savedDir) {
+        throw new Error(
+          `cannot restore ${file} because it contains excluded data at ${nested} — ` +
+          'move the directory outside the restore target and retry',
+        );
+      }
+      if (nested) {
+        excluded = nested;
+        continue;
+      }
+    }
+    removals.push({ file, directory: entry.isDirectory() });
+  }
+  return excluded;
+}
+
+/** Put the snapshot back without replacing the target directory or excluded entries. */
+export async function restore(snapshotDir, targetDir) {
+  if (!(await lstat(snapshotDir)).isDirectory()) {
+    throw new Error(`not a snapshot directory: ${snapshotDir}`);
+  }
+  const root = path.resolve(targetDir);
+  const target = await lstatIfPresent(root);
+  if (target?.isDirectory()) {
+    const removals = [];
+    await planCleanup(root, snapshotDir, removals);
+    for (const { file, directory } of removals) {
+      if (directory) await rmdir(file);
+      else await unlink(file);
+    }
+  } else if (target) {
+    await unlink(root);
+  }
+  await copyTree(snapshotDir, root);
 }
 
 /** Files that changed between the snapshot and the live target, for the report. */

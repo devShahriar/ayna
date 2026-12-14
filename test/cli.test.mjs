@@ -126,6 +126,30 @@ describe('cli: snapshot and restore', () => {
     }
   });
 
+  test('restore preserves excluded entries inside a UI subdirectory', async (t) => {
+    const { dir, dispose } = await tempDir();
+    t.after(dispose);
+    const ui = await fixtureSite(path.join(dir, 'ui'));
+    await writeFile(path.join(dir, 'ayna.config.json'), JSON.stringify({ target: { root: 'ui' } }));
+    const markers = ['node_modules', '.ayna', 'packages/widget/.git'];
+    for (const rel of markers) {
+      await mkdir(path.join(ui, rel), { recursive: true });
+      await writeFile(path.join(ui, rel, 'marker'), 'keep');
+    }
+    const saved = await ayna(dir, ['snapshot', '--root', 'ui']);
+    assert.equal(saved.code, 0, saved.stderr);
+    await writeFile(path.join(ui, 'styles.css'), 'edited');
+    await writeFile(path.join(ui, 'packages/widget/added.js'), 'added');
+
+    const restored = await ayna(dir, ['restore', '--root', 'ui']);
+    assert.equal(restored.code, 0, restored.stderr);
+    assert.match(await readFile(path.join(ui, 'styles.css'), 'utf8'), /system-ui/);
+    assert.ok(!existsSync(path.join(ui, 'packages/widget/added.js')));
+    for (const rel of markers) {
+      assert.equal(await readFile(path.join(ui, rel, 'marker'), 'utf8'), 'keep');
+    }
+  });
+
   test('restore without a snapshot explains itself instead of throwing raw', async () => {
     const { dir, dispose } = await tempDir();
     try {
