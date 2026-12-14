@@ -15,7 +15,7 @@ import { openBrowser, capture, captureRoutes, openPersistentContext, gotoSettled
 import { runAgent, ensureAgent, resolveStructuredBrain, STRUCTURED_PROVIDERS } from '../src/brain.mjs';
 import { CRITIQUE_SCHEMA, critiquePrompt } from '../src/prompts.mjs';
 import { runLoop } from '../src/loop.mjs';
-import { snapshot, restore } from '../src/snapshot.mjs';
+import { saveSessionSnapshot, restoreSessionSnapshot } from '../src/snapshot.mjs';
 import { runAnnotate, loadComments } from '../src/annotate.mjs';
 import { runFlow, summarizeFlow } from '../src/flow.mjs';
 import { openStore, importLegacy, isPending, isProposal } from '../src/tasks.mjs';
@@ -80,7 +80,7 @@ ${bold('LOOK')}
 
 ${bold('SAFETY')}
   snapshot    Back up the UI directory before you edit it
-  restore     Put it back if your edits made things worse
+  restore     Restore this session’s snapshot to its original directory
 
 ${bold('REPORT')}
   record      Log a round (--score, --note)
@@ -101,7 +101,7 @@ ${bold('OPTIONS')}
       --browser <name>   Which browser to drive: chrome, brave, edge, chromium
                          (or a path to the executable)
       --routes <list>    Several pages at once, e.g. /,/pricing,/about
-      --root <dir>       The UI directory to snapshot/restore
+      --root <dir>       The UI directory to snapshot (restore checks it matches)
       --file <path>      A specific comments.json (comments)
       --json             Machine-readable output
       --events           Stream one JSON line per round/rejection/close (annotate)
@@ -1851,27 +1851,24 @@ async function main() {
       return;
     }
 
-    case 'snapshot': {
-      const session = process.env.AYNA_SESSION;
-      const dest = session
-        ? path.join(SESSION_DIR, 'snapshots', String(session).replace(/[^a-zA-Z0-9_-]/g, '_'))
-        : path.join(SESSION_DIR, 'snapshot');
-      await snapshot(cfg.targetDir, dest);
-      ok(`snapshotted ${path.relative(PROJECT, cfg.targetDir)} — restore with \`ayna restore\``);
-      return;
-    }
-
+    case 'snapshot':
     case 'restore': {
-      const session = process.env.AYNA_SESSION;
-      let src = session
-        ? path.join(SESSION_DIR, 'snapshots', String(session).replace(/[^a-zA-Z0-9_-]/g, '_'))
+      const session = process.env.AYNA_SESSION || '';
+      const backup = session
+        ? path.join(SESSION_DIR, 'snapshots', session.replace(/[^a-zA-Z0-9_-]/g, '_'))
         : path.join(SESSION_DIR, 'snapshot');
-      if (!existsSync(src) && existsSync(path.join(SESSION_DIR, 'snapshot'))) {
-        src = path.join(SESSION_DIR, 'snapshot');
+      const options = { backup, session, project: PROJECT };
+      if (command === 'snapshot') {
+        if (!hasLocalConfig && !values.root && PROJECT !== ROOT) {
+          throw new Error('no target for snapshot — pass --root <dir> or run `ayna init`');
+        }
+        await saveSessionSnapshot(options, cfg.targetDir);
+        ok(`snapshotted ${path.relative(PROJECT, cfg.targetDir)} — restore with \`ayna restore\``);
+      } else {
+        // A later config (or the plugin's bundled demo) cannot choose the destination.
+        const root = await restoreSessionSnapshot(options, values.root);
+        ok(`restored ${path.relative(PROJECT, root)}`);
       }
-      if (!existsSync(src)) throw new Error('no snapshot to restore — run `ayna snapshot` first');
-      await restore(src, cfg.targetDir);
-      ok(`restored ${path.relative(PROJECT, cfg.targetDir)}`);
       return;
     }
 

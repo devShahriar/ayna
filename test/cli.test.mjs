@@ -9,7 +9,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { writeFile, readFile, mkdir } from 'node:fs/promises';
+import { writeFile, readFile, mkdir, readdir, rename } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -142,6 +142,107 @@ describe('cli: snapshot and restore', () => {
     } finally {
       await dispose();
     }
+  });
+
+  test('the printed restore command uses the captured root even when config points elsewhere', async (t) => {
+    const { dir, dispose } = await tempDir();
+    t.after(dispose);
+    const env = { AYNA_SESSION: 'review' };
+    const ui = path.join(dir, 'ui');
+    const other = path.join(dir, 'other');
+    await mkdir(ui);
+    await mkdir(other);
+    await writeFile(path.join(dir, 'ayna.config.json'), JSON.stringify({ target: { root: 'ui' } }));
+    await writeFile(path.join(ui, 'keep.txt'), 'unrelated');
+    await writeFile(path.join(other, 'file.txt'), 'original');
+
+    const saved = await ayna(dir, ['snapshot', '--root', 'other'], env);
+    assert.equal(saved.code, 0, saved.stderr);
+    assert.match(saved.stdout, /`ayna restore`/);
+    await writeFile(path.join(other, 'file.txt'), 'edited');
+    const result = await ayna(dir, ['restore'], env);
+    assert.equal(result.code, 0, result.stderr);
+    assert.deepEqual(await readdir(ui), ['keep.txt']);
+    assert.equal(await readFile(path.join(ui, 'keep.txt'), 'utf8'), 'unrelated');
+    assert.deepEqual(await readdir(other), ['file.txt'], 'snapshot metadata stays out of the UI');
+    assert.equal(await readFile(path.join(other, 'file.txt'), 'utf8'), 'original');
+  });
+
+  test('rejects an explicit mismatch before touching either tree and accepts equivalent paths', async (t) => {
+    const { dir, dispose } = await tempDir();
+    t.after(dispose);
+    const env = { AYNA_SESSION: '' };
+    await fixtureSite(path.join(dir, 'ui'));
+    await fixtureSite(path.join(dir, 'other'));
+    const css = (root) => path.join(dir, root, 'styles.css');
+    assert.equal((await ayna(dir, ['snapshot', '--root', 'ui'], env)).code, 0);
+    await writeFile(css('ui'), 'edited');
+    await writeFile(css('other'), 'unrelated');
+
+    const refused = await ayna(dir, ['restore', '--root', 'other'], env);
+    assert.equal(refused.code, 1);
+    assert.match(refused.stdout + refused.stderr, /root/i);
+    assert.equal(await readFile(css('ui'), 'utf8'), 'edited');
+    assert.equal(await readFile(css('other'), 'utf8'), 'unrelated');
+
+    for (const root of ['./ui/', 'ui']) {
+      await writeFile(css('ui'), 'another edit');
+      assert.equal((await ayna(dir, ['restore', '--root', root], env)).code, 0);
+      assert.match(await readFile(css('ui'), 'utf8'), /system-ui/);
+    }
+  });
+
+  test('a project without a config must name a snapshot target', async (t) => {
+    const { dir, dispose } = await tempDir();
+    t.after(dispose);
+    const refused = await ayna(dir, ['snapshot']);
+    assert.equal(refused.code, 1);
+    assert.match(refused.stdout + refused.stderr, /--root/);
+    assert.equal(existsSync(path.join(dir, '.ayna')), false);
+  });
+
+  test('a missing named snapshot never borrows the shared backup', async (t) => {
+    const { dir, dispose } = await tempDir();
+    t.after(dispose);
+    const ui = path.join(dir, 'ui');
+    await fixtureSite(ui);
+    assert.equal((await ayna(dir, ['snapshot', '--root', 'ui'], { AYNA_SESSION: '' })).code, 0);
+    await writeFile(path.join(ui, 'styles.css'), 'edited');
+    const refused = await ayna(dir, ['restore', '--root', 'ui'], { AYNA_SESSION: 'new' });
+    assert.equal(refused.code, 1);
+    assert.match(refused.stdout + refused.stderr, /session/i);
+    assert.equal(await readFile(path.join(ui, 'styles.css'), 'utf8'), 'edited');
+  });
+
+  test('missing or unreadable snapshot metadata leaves both directories intact', async (t) => {
+    const { dir, dispose } = await tempDir();
+    t.after(dispose);
+    const legacy = path.join(dir, '.ayna', 'session', 'snapshot');
+    await fixtureSite(legacy);
+    await mkdir(path.join(dir, 'ui'));
+    await writeFile(path.join(dir, 'ui', 'keep.txt'), 'unrelated');
+    for (const record of [null, '{broken', '{}']) {
+      if (record) await writeFile(`${legacy}.json`, record);
+      const refused = await ayna(dir, ['restore', '--root', 'ui'], { AYNA_SESSION: '' });
+      assert.equal(refused.code, 1);
+      assert.match(refused.stdout + refused.stderr, /manual/i);
+      assert.equal(await readFile(path.join(dir, 'ui', 'keep.txt'), 'utf8'), 'unrelated');
+      assert.ok(existsSync(path.join(legacy, 'styles.css')));
+    }
+  });
+
+  test('refuses to restore over a replacement directory at the original path', async (t) => {
+    const { dir, dispose } = await tempDir();
+    t.after(dispose);
+    const ui = path.join(dir, 'ui');
+    await fixtureSite(ui);
+    assert.equal((await ayna(dir, ['snapshot', '--root', 'ui'])).code, 0);
+    await rename(ui, path.join(dir, 'previous'));
+    await mkdir(ui);
+    await writeFile(path.join(ui, 'keep.txt'), 'replacement');
+    const refused = await ayna(dir, ['restore', '--root', 'ui']);
+    assert.equal(refused.code, 1);
+    assert.equal(await readFile(path.join(ui, 'keep.txt'), 'utf8'), 'replacement');
   });
 
   test('namespaces snapshot directories by AYNA_SESSION', async () => {

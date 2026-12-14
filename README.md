@@ -512,8 +512,11 @@ CSS-in-JS with generated class names. The selector, crop and styles still arrive
 as clean.
 
 **Rejecting a change does not undo it.** It marks the task for another attempt and
-leaves the edit in your files. `restore --root <dir>` rolls back the whole round;
-per-task revert is not built.
+leaves the edit in your files. To roll back a whole round, run `ayna snapshot --root <dir>`
+before editing, then `ayna restore` in the same project and session. Restore uses
+the original directory even if the config changes. An explicit `--root` must match.
+If the directory was replaced or an older backup has no recorded destination,
+restore stops and tells you where to recover the files manually.
 
 **`ayna loop` has no tests.** It is the standalone path that spawns its own Claude
 sessions and costs real money. Everything else here is covered.
