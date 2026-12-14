@@ -156,6 +156,8 @@ export function describeEvent(e) {
         tone: 'you',
         who: WHO.you,
       };
+    case 'note-edited':
+      return { text: `${id} edited`, detail: quote(e.comment), tone: 'you', who: WHO.you };
     case 'picked-up':
       return { text: 'Picked up the round', detail: '', tone: 'agent', who: actorName(e.by) };
     case 'applied': {

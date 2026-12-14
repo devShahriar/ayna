@@ -314,6 +314,28 @@ describe('the task list', { skip: !hasBrowser && 'AYNA_SKIP_BROWSER set' }, () =
               'work from another route is visible here',
             );
 
+            // Written, not yet sent: there is nothing of Claude's to approve.
+            assert.equal(
+              await page.evaluate(() =>
+                [...document.querySelectorAll('.ayna-ov-task')]
+                  .find((r) => r.textContent.includes('home heading too big'))
+                  ?.querySelector('[data-act=ok]') ?? null,
+              ),
+              null,
+              'an unsent note offers no verdict',
+            );
+
+            // Send it, let the round land, and approve it from the list.
+            await page.click('[data-act=close-panel]');
+            await page.click('[data-act=send]');
+            await eventually(async () =>
+              JSON.parse(await readFile(path.join(dir, 'out', 'status.json'), 'utf8')).phase === 'awaiting-claude',
+            );
+            await writeFile(path.join(dir, 'out', 'applied'), '1');
+            await page.waitForSelector('[data-act=tasks]', { timeout: 15000 });
+            await page.click('[data-act=tasks]');
+            await page.waitForSelector('.ayna-ov-panel .ayna-ov-task [data-act=ok]');
+
             await page.click('.ayna-ov-task .ayna-ov-task-acts button[data-act=ok]');
             await eventually(async () =>
               (await store.list()).some((t) => t.comment === 'home heading too big' && t.status === 'approved'),

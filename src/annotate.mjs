@@ -424,6 +424,12 @@ function rankByPage(hits, pageUrl) {
  * Opens the page with the overlay and resolves once the user
  * finishes the review or closes the tab.
  */
+/*
+  The note a removal leaves on its task. The rail reads it to take a draft back
+  out of its card rather than report that something became "No longer needed".
+*/
+const REMOVED_BY_USER = 'removed by the user';
+
 export async function runAnnotate({
   browser,
   // A persistent context can be handed in so a login survives between reviews.
@@ -672,13 +678,53 @@ export async function runAnnotate({
   await page.exposeFunction('__aynaRemove', async (id) => {
     const idx = comments.findIndex((c) => c.id === id);
     if (idx === -1) return { ok: false, count: comments.length };
-    comments.splice(idx, 1);
+    const [gone] = comments.splice(idx, 1);
     // Keep display numbering contiguous after a removal.
     comments.forEach((c, i) => {
       c.n = i + 1;
     });
+    /*
+      Gone from the queue too, not only from the window.
+
+      The comment left this list and stayed `open` in the store, so `ayna tasks`,
+      the dashboard and the next window all kept asking for work the user had
+      taken back. Obsolete rather than deleted: settled, and the history still
+      says who removed it.
+    */
+    await setStatus(gone, 'obsolete', REMOVED_BY_USER);
+    await writeManifest();
     await writeStatus();
     return { ok: true, count: comments.length };
+  });
+
+  /*
+    Change what a comment says, before it is sent.
+
+    Removing it and writing it again was the only way to fix a typo, and it cost
+    a second task for the same note. Only the words change: the element, the crop
+    and the source locations are where the user pointed, and that has not moved.
+
+    Not once it has gone out. Claude may already be acting on the old text, and a
+    note rewritten underneath it would make the round impossible to judge — a
+    correction after Send is a new comment or a line in the console.
+  */
+  await page.exposeFunction('__aynaEdit', async (id, text) => {
+    const c = comments.find((x) => x.id === id);
+    if (!c) return { ok: false, reason: 'that comment is gone' };
+    if (wasSent(c)) return { ok: false, reason: 'already sent — add a new comment instead' };
+    const comment = String(text ?? '').trim();
+    if (!comment) return { ok: false, reason: 'a comment needs some text' };
+    if (comment === c.comment) return { ok: true, comment };
+    c.comment = comment;
+    if (store && c.taskId) await store.update(c.taskId, { comment }, 'edited by the user', { tabId });
+    mirrorTask(c, { comment });
+    // The rail drew the old words in its "Not sent yet" card; this redraws them.
+    emit({ event: 'note-edited', taskId: noteKey(c), comment });
+    const file = path.join(outDir, `comment-${String(c.id).padStart(2, '0')}`, 'comment.json');
+    if (existsSync(file)) await writeFile(file, JSON.stringify(c, null, 2)).catch(() => {});
+    await writeManifest();
+    await writeStatus();
+    return { ok: true, comment };
   });
 
   // Phase is the contract between the browser, Node, and Claude:
@@ -775,7 +821,8 @@ export async function runAnnotate({
   const setStatus = async (c, status, note) => {
     c.status = status;
     if (store && c.taskId) await store.update(c.taskId, { status }, note, { tabId });
-    mirrorTask(c, { status });
+    // The note travels too, so the rail can tell a removal from a re-check.
+    mirrorTask(c, { status, ...(note ? { note } : {}) });
   };
   /*
     One data path.
@@ -815,6 +862,14 @@ export async function runAnnotate({
   const roundFiles = new Map();
   // Which notes went out with each round, so undoing it can reopen them.
   const roundNotes = new Map();
+  /*
+    Whether Claude has had a note at all.
+
+    Only then is there anything to judge. A note written in this window counts
+    once a round has carried it; one resumed from an earlier window may have been
+    worked there, and nothing here says otherwise, so it keeps its verdict.
+  */
+  const wasSent = (c) => Boolean(c.resumed) || [...roundNotes.values()].some((ids) => ids.includes(c.id));
   /*
     Rounds are numbered per process, and a window can outlive one: an agent that
     resumes its session reuses its tab, so a rail can show a dead process's
@@ -1319,6 +1374,8 @@ export async function runAnnotate({
       rect: c.rect,
       status: c.status,
       url: c.url,
+      // Not yet sent: there is nothing to judge, only words to change or take back.
+      sent: wasSent(c),
     }));
   });
 
@@ -1328,6 +1385,16 @@ export async function runAnnotate({
     const c = comments.find((x) => x.id === id);
     if (!c || !['approved', 'rejected', 'open'].includes(status)) {
       return { ok: false };
+    }
+    /*
+      A verdict is on Claude's work, so there has to have been some.
+
+      The Tasks panel offered ✓ and ✕ on a note still being written. ✓ closed it
+      as approved before anyone had read it, and ✕ sent Claude a retry for an
+      attempt nobody had made — one note became two tasks, neither of them done.
+    */
+    if (status !== 'open' && !wasSent(c)) {
+      return { ok: false, reason: 'not sent yet', open: comments.filter((x) => x.status !== 'approved').length };
     }
     /*
       The same verdict twice is one verdict.
@@ -1399,7 +1466,9 @@ export async function runAnnotate({
   await page.exposeFunction('__aynaApproveAll', async () => {
     let n = 0;
     for (const c of comments) {
-      if (c.status !== 'approved') {
+      // A note written since the last Send has not been worked; approving it
+      // would close it unread, the same fault the per-note verdict refuses.
+      if (c.status !== 'approved' && wasSent(c)) {
         c.rounds.push({ round, status: 'approved', via: 'approve-all' });
         await setStatus(c, 'approved');
         n += 1;
