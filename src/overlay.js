@@ -983,7 +983,7 @@
       box-shadow: 0 2px 8px rgba(0,0,0,.3); cursor: pointer; user-select: none;
     }
     /* Hover is where it says what clicking will do: remove it. */
-    .${NS}-pin:hover { background: var(--ayna-bad, #e0685f); color: var(--ayna-on-bad, #0a0a0a); }
+    .${NS}-pin:hover:not(:has(.${NS}-pin-edit:hover)) { background: var(--ayna-bad, #e0685f); color: var(--ayna-on-bad, #0a0a0a); }
     .${NS}-rev {
       position: absolute; z-index: 2147483638; pointer-events: none;
       /*
@@ -1115,16 +1115,9 @@
        is to the machine — it gets the same floor as the rest. */
     .${NS}-card .${NS}-when { color: var(--ayna-dim, rgba(255,255,255,.46)); font-size: 12px; margin-bottom: 10px; }
     .${NS}-pin i { font-style: normal; display: none; }
-    .${NS}-pin:hover b { display: none; }
-    .${NS}-pin:hover i { display: inline; }
-    /*
-      Edit sits beside the pin, not on it.
-
-      Clicking the pin removes the comment, and that stays one click — so
-      changing the words needs a target of its own. It appears with the hover
-      that already says "this pin is live", and while the pointer is on it the
-      pin drops its red: it is not the thing about to be removed.
-    */
+    .${NS}-pin:hover:not(:has(.${NS}-pin-edit:hover)) b { display: none; }
+    .${NS}-pin:hover:not(:has(.${NS}-pin-edit:hover)) i { display: inline; }
+    /* Its own target, because clicking the pin removes the comment. */
     .${NS}-pin-edit {
       position: absolute; left: 28px; top: 0; width: 24px; height: 24px; padding: 0;
       border: 0; border-radius: 999px; display: none; cursor: pointer;
@@ -1136,9 +1129,6 @@
     .${NS}-pin[data-id]::after { content: ''; position: absolute; left: 24px; top: 0; width: 4px; height: 24px; }
     .${NS}-pin[data-id]:hover .${NS}-pin-edit { display: block; }
     .${NS}-pin-edit:hover { background: var(--ayna-accent, #de9446); color: var(--ayna-on-accent, #0a0a0a); }
-    .${NS}-pin:has(.${NS}-pin-edit:hover) { background: var(--ayna-accent, #de9446); color: var(--ayna-on-accent, #0a0a0a); }
-    .${NS}-pin:has(.${NS}-pin-edit:hover) b { display: inline; }
-    .${NS}-pin:has(.${NS}-pin-edit:hover) i { display: none; }
     /*
       Registered so it computes to pixels. Its value is the rail's clamp() of
       the window, and unregistered, getComputedStyle handed that back as text —
@@ -1617,10 +1607,6 @@
     });
   }
 
-  /*
-    One way to take a comment back, from the pin or from the Tasks panel, so the
-    pins, the count and the list Claude receives cannot disagree about it.
-  */
   async function removeComment(id) {
     const res = await window.__aynaRemove(id);
     if (!res || !res.ok) return false;
@@ -1640,42 +1626,29 @@
 
   function bindPinEdit(pin, id) {
     const button = pin.querySelector('.' + NS + '-pin-edit');
-    if (!button) return;
     if (!id) {
       button.remove();
       return;
     }
     button.addEventListener('click', async (ev) => {
-      // The pin underneath removes on click; this one must never reach it.
+      // The pin removes on click; don't let this reach it.
       ev.preventDefault();
       ev.stopPropagation();
-      const mine = (await window.__aynaList?.().catch(() => []))?.find((c) => c.id === id);
+      const mine = (await window.__aynaList().catch(() => [])).find((c) => c.id === id);
       if (!mine) return;
       const r = pin.getBoundingClientRect();
       openEditor(mine, { x: r.left + scrollX, y: r.top + scrollY, width: r.width, height: r.height });
     });
   }
 
-  /*
-    Show which part of the page a comment is about, the way it looked when it was
-    written: the element in the selection box with its tag, or the area that was
-    framed. Brought into view first — from the Tasks panel it may be anywhere.
-    Returns where it is, for the editor to sit beside. closePopover clears it.
-  */
+  // Highlight a comment's element (or framed area), scrolled into view; returns its rect.
   function selectTarget(c) {
-    let el = null;
-    if (c.kind !== 'region' && c.selector) {
-      try {
-        el = document.querySelector(c.selector);
-      } catch {
-        el = null;
-      }
-    }
+    const el = c.kind === 'region' ? null : findTarget(c);
     if (el && !isOurs(el)) {
       const v = el.getBoundingClientRect();
       if (v.bottom < barZone().bottom || v.top > viewportH()) el.scrollIntoView({ block: 'center', behavior: 'instant' });
       place(el);
-      // The picking hints (select wider, shift-click) do nothing while editing.
+      // The picking hints do nothing while editing.
       if (tag) {
         tag.innerHTML = '<b></b><i></i>';
         tag.querySelector('b').textContent = describe(el);
@@ -1683,34 +1656,20 @@
       }
       return rectOf(el);
     }
-    // A framed area, or an element the page no longer has: show where it was.
     const r = c.rect;
-    if (!r || !hl) return null;
+    if (!r) return null;
     if (r.y + r.height < scrollY || r.y > scrollY + viewportH()) {
       window.scrollTo({ top: Math.max(0, r.y - 120), behavior: 'instant' });
     }
-    hl.style.display = 'block';
-    hl.style.left = r.x + 'px';
-    hl.style.top = r.y + 'px';
-    hl.style.width = r.width + 'px';
-    hl.style.height = r.height + 'px';
+    placeRect(r);
     if (tag) tag.style.display = 'none';
     return r;
   }
 
-  /*
-    Change the words of a comment that has not been sent.
-
-    Its own small box rather than the one that writes comments: that one is about
-    aiming — the element, the crop, shift-click sets, variant requests — and none
-    of it applies to a note whose target is already fixed. Same look, so it reads
-    as the same thing opened again.
-  */
   function openEditor(c, rect) {
     closePopover();
     closePanel();
     state.picking = false;
-    // Select what the comment is about, as writing it did, and hang the box off that.
     rect = selectTarget(c) ?? rect;
     pop = document.createElement('div');
     pop.className = NS + '-pop';
@@ -1735,21 +1694,13 @@
 
     pop.querySelector('.' + NS + '-cancel').addEventListener('click', () => closePopover());
     pop.querySelector('.' + NS + '-save').addEventListener('click', async () => {
-      const text = ta.value.trim();
-      if (!text) {
-        ta.focus();
-        return;
-      }
-      const res = await window.__aynaEdit?.(c.id, text).catch(() => null);
+      const res = await window.__aynaEdit(c.id, ta.value).catch(() => null);
       if (!res || !res.ok) {
-        // Say why on the box the user is looking at; a save that silently did
-        // nothing reads as a save that worked.
         const hint = pop?.querySelector('[data-role=edit-hint]');
         if (hint) hint.textContent = 'Not saved: ' + ((res && res.reason) || 'the window did not answer');
         return;
       }
       closePopover();
-      refreshTaskCount();
     });
   }
 
@@ -1848,12 +1799,27 @@
   function place(el) {
     if (!hl) return;
     const r = rectOf(el);
+    placeRect(r);
+    showTag(el, r);
+  }
+
+  function placeRect(r) {
+    if (!hl) return;
     hl.style.display = 'block';
     hl.style.left = r.x + 'px';
     hl.style.top = r.y + 'px';
     hl.style.width = r.width + 'px';
     hl.style.height = r.height + 'px';
-    showTag(el, r);
+  }
+
+  // A comment's element, if its selector still matches; selectors may not survive a rewrite.
+  function findTarget(c) {
+    if (!c.selector) return null;
+    try {
+      return document.querySelector(c.selector);
+    } catch {
+      return null;
+    }
   }
 
   function hide() {
@@ -3290,15 +3256,8 @@
   }
 
   function anchorFor(c) {
-    if (c.selector) {
-      try {
-        const el = document.querySelector(c.selector);
-        if (el) return rectOf(el);
-      } catch {
-        // Selector may not survive a structural rewrite; fall back to the rect.
-      }
-    }
-    return c.rect;
+    const el = findTarget(c);
+    return el ? rectOf(el) : c.rect;
   }
 
   /*
@@ -4223,6 +4182,9 @@
     return acts;
   }
 
+  const draftRow = (card, taskId) =>
+    card?.body.querySelector('[data-task="' + CSS.escape(String(taskId)) + '"]') ?? null;
+
   const roundCard = (round) => [...cards].reverse().find((c) => c.round === round) ?? cards.at(-1) ?? null;
 
   /** Draw one event. Returns false for anything the rail does not show. */
@@ -4265,26 +4227,19 @@
       return true;
     }
 
-    /*
-      The user rewrote a note before sending it. The draft row says what will
-      go out, so it changes in place; a second line saying "edited" would leave
-      the old words on screen looking like part of the round.
-    */
+    // Update the draft row in place rather than adding a second line.
     if (e.event === 'note-edited') {
       noteOfTask.set(e.taskId, e.comment);
-      const row = cardOfTask.get(e.taskId)?.body.querySelector('[data-task="' + CSS.escape(String(e.taskId)) + '"] > span');
-      if (row) row.textContent = e.comment ?? '';
+      const text = draftRow(cardOfTask.get(e.taskId), e.taskId)?.querySelector(':scope > span');
+      if (text) text.textContent = e.comment ?? '';
       return false;
     }
 
     if (e.event === 'task') {
       const card = cardOfTask.get(e.taskId) ?? last;
-      /*
-        Taken back before it was sent: it was never part of a round, so it
-        leaves the draft card instead of being reported as "No longer needed".
-      */
-      if (e.status === 'obsolete' && e.note === 'removed by the user' && card?.state === 'drafting' && card.raised.has(e.taskId)) {
-        card.body.querySelector('[data-task="' + CSS.escape(String(e.taskId)) + '"]')?.remove();
+      // A draft that will no longer go out leaves the card, rather than reading "No longer needed".
+      if (e.status === 'obsolete' && card?.state === 'drafting' && card.raised.has(e.taskId)) {
+        draftRow(card, e.taskId)?.remove();
         card.tasks.delete(e.taskId);
         card.raised.delete(e.taskId);
         cardOfTask.delete(e.taskId);
@@ -4875,24 +4830,7 @@
           '<span class="' + NS + '-dot"></span>' +
           '<span class="' + NS + '-task-text"><span class="' + NS + '-t"></span>' +
           '<div class="' + NS + '-task-meta"></div></span>' +
-          (t.status === 'approved'
-            ? ''
-            : /*
-                Nothing to judge until Claude has had it. A note not yet sent
-                offers what you can do to your own words: change them, or take
-                them back.
-              */
-              t.sent === false
-              ? '<span class="' + NS + '-task-acts">' +
-                '<button data-act="edit" title="Edit this comment" aria-label="Edit this comment">✎</button>' +
-                '<button data-act="remove" class="' + NS + '-no" title="Remove this comment" ' +
-                'aria-label="Remove this comment">✕</button></span>'
-              : '<span class="' + NS + '-task-acts">' +
-              '<button data-act="ok" title="Looks right" aria-label="Looks right">✓</button>' +
-              // ↺ reads as undo or reopen, which is a different thing entirely
-              // from "this still needs work".
-              '<button data-act="no" class="' + NS + '-no" title="Needs work" ' +
-              'aria-label="Needs work">✕</button></span>');
+          taskActs(t);
         row.querySelector('.' + NS + '-t').textContent = t.comment || '(no text)';
         /*
           Only say the status when it is worth saying. Every row read "open"
@@ -4946,14 +4884,22 @@
     }
   }
 
+  // Unsent notes can be edited or removed; only work Claude has had gets a verdict.
+  function taskActs(t) {
+    if (t.status === 'approved') return '';
+    const button = (act, label, glyph, no) =>
+      '<button data-act="' + act + '"' + (no ? ' class="' + NS + '-no"' : '') +
+      ' title="' + label + '" aria-label="' + label + '">' + glyph + '</button>';
+    return '<span class="' + NS + '-task-acts">' +
+      (t.sent
+        ? button('ok', 'Looks right', '✓') + button('no', 'Needs work', '✕', true)
+        : button('edit', 'Edit this comment', '✎') + button('remove', 'Remove this comment', '✕', true)) +
+      '</span>';
+  }
+
   /** Scroll to a task's element and make it obvious which one it is. */
   function revealOnPage(t) {
-    let el = null;
-    try {
-      el = t.selector ? document.querySelector(t.selector) : null;
-    } catch {
-      el = null;
-    }
+    const el = findTarget(t);
     if (el) {
       el.scrollIntoView({ block: 'center', behavior: 'smooth' });
       el.classList.add(NS + '-flash');

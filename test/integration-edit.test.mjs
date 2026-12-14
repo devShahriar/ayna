@@ -1,25 +1,13 @@
-/*
-  Editing a comment, and the verdicts that only make sense once Claude has had it.
-
-  The Tasks panel used to offer ✓ and ✕ on a note still being written: ✓ closed
-  it unread and ✕ asked for a retry of an attempt nobody had made, so one note
-  became two tasks and neither was done. And taking a comment back left its task
-  open in the store forever.
-*/
+// Editing unsent comments; verdicts only after Send.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { runAnnotate } from '../src/annotate.mjs';
 import { openStore } from '../src/tasks.mjs';
-import { tempDir, fixtureSite, hasBrowser, launchBrowser, eventually } from './helpers.mjs';
-
-const saved = (page, n) =>
-  page.waitForSelector(`[data-act=tasks][aria-label="Tasks, ${n} pending"]`, { state: 'attached', timeout: 10000 });
-const phaseOf = async (out) => JSON.parse(await readFile(path.join(out, 'status.json'), 'utf8')).phase;
-const sent = (out) => eventually(async () => (await phaseOf(out)) === 'awaiting-claude', { timeout: 10000 });
+import { tempDir, fixtureSite, hasBrowser, launchBrowser, saved, sent } from './helpers.mjs';
 
 async function project(t) {
   const { dir, dispose } = await tempDir();
@@ -175,5 +163,23 @@ test('removing a comment from its pin settles its task', { skip: !hasBrowser }, 
       await page.waitForFunction(() => !document.querySelector('.ayna-ov-item[data-task]'), null, { timeout: 10000 });
       await page.close();
     },
+  });
+});
+
+test('a note left unsent is still a draft in the next window', { skip: !hasBrowser }, async (t) => {
+  const { dir, store, browser, url, out } = await project(t);
+  const open = (outDir, onReady) =>
+    runAnnotate({ browser, url, outDir, projectDir: dir, store, viewport: { width: 1200, height: 800 }, onReady });
+
+  await open(out, async (page) => {
+    await comment(page, '.title', 'not sent yet', 1);
+    await page.close();
+  });
+  await open(out + '-2', async (page) => {
+    await openPanel(page);
+    const row = panelRow(page, 'not sent yet');
+    assert.equal(await row.locator('[data-act=ok]').count(), 0, 'no verdict after a reopen either');
+    assert.equal(await row.locator('[data-act=edit]').count(), 1);
+    await page.close();
   });
 });

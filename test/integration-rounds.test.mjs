@@ -328,9 +328,7 @@ describe('the task list', { skip: !hasBrowser && 'AYNA_SKIP_BROWSER set' }, () =
             // Send it, let the round land, and approve it from the list.
             await page.click('[data-act=close-panel]');
             await page.click('[data-act=send]');
-            await eventually(async () =>
-              JSON.parse(await readFile(path.join(dir, 'out', 'status.json'), 'utf8')).phase === 'awaiting-claude',
-            );
+            await sent(path.join(dir, 'out'));
             await writeFile(path.join(dir, 'out', 'applied'), '1');
             await page.waitForSelector('[data-act=tasks]', { timeout: 15000 });
             await page.click('[data-act=tasks]');
