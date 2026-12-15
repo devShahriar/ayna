@@ -137,14 +137,6 @@ async function main() {
       });
       await shoot(page, '06-round', { x: 0, y: 0, width: rail.width, height: Math.min(860, rail.bottom + 16) });
 
-      // 12 — the same round slid over the page as it was before it.
-      await page.click('.ayna-ov-round [data-act=compare-round]');
-      await page.waitForSelector('.ayna-ov-compare', { timeout: 10000 });
-      await page.waitForTimeout(1000);
-      await shoot(page, '12-compare');
-      await page.keyboard.press('Escape');
-      await page.waitForSelector('.ayna-ov-compare', { state: 'detached' });
-
       // The verdicts the dashboard below is about: the spacing change, which
       // really landed, looks right; the card grid, which nothing touched, goes
       // back for another attempt.

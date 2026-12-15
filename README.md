@@ -171,11 +171,11 @@ and says so — `No new faults · 8 already there`, or what the round added.
 them since.
 
 **Compare** slides the page as it was before the round over the page as it is now,
-from the same spot. Drag the edge, or use **← →**. What changed is outlined, and
-what only got pushed along is said in words — `1 area changed · the rest moved
-down 16px` — so a small fix is easy to find on a long page.
-
-![Compare: the page before the round on the left of the edge, after it on the right, and how far the content moved](docs/screens/12-compare.png)
+from the same spot. Drag the edge, or use **← →**. What changed is outlined.
+Anything that only got pushed along is held level across the edge, so a button
+under a taller headline does not look broken in two, and the distance is said in
+words: `1 area changed · the rest moved down 8px`. Turn **Line up** off to see
+both pages exactly where they were.
 
 Nothing is approved on your behalf. Closing the window keeps whatever you did not
 judge.
