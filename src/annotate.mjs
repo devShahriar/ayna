@@ -6,7 +6,8 @@ import path from 'node:path';
 
 import { gotoSettled, reloadSettled } from './browser.mjs';
 import { listeners, activeWorkers } from './review-actors.mjs';
-import { cropPng, pngSize } from './png.mjs';
+import { cropPng, decodePng, pngSize } from './png.mjs';
+import { readPlace, goToPlace, samePlace, diffShots } from './compare.mjs';
 import { snapshotProject, roundChanges, hunks, undoChanges } from './rounds.mjs';
 import { SKIP_DIRS, isTestPath } from './skipdirs.mjs';
 import { themeTokens } from './theme.mjs';
@@ -940,6 +941,47 @@ export async function runAnnotate({
   };
 
   /*
+    Each round's two photographs: the page when it was sent, and once it landed.
+
+    The second is taken when somebody asks to compare, not when the changes
+    land: a page that has just reloaded is still fading things in, and most
+    rounds are judged without asking. The exception is the next Send, which is
+    the last moment the page still shows this round and nothing after it.
+  */
+  const roundShots = new Map();
+  let compareFrom = null;
+  const photograph = async (name) => {
+    // Send redraws the bar, and a bar a pixel shorter moves the whole page up:
+    // cropped by where it used to be, every edge on the page read as changed.
+    let place = await readPlace(page);
+    let png;
+    for (let tries = 0; tries < 3; tries += 1) {
+      ({ png } = await captureRegion(
+        page,
+        { x: place.x + place.left, y: place.y + place.top, width: place.width, height: place.height },
+        0,
+      ));
+      const now = await readPlace(page);
+      const held = now.top === place.top && now.left === place.left && samePlace(now, place);
+      place = now;
+      if (held) break;
+    }
+    const file = path.join(outDir, name);
+    await writeFile(file, png);
+    return { file, url: page.url(), place };
+  };
+  const photographBefore = async (n) => {
+    const last = [...roundShots.values()].at(-1);
+    const shots = { before: null, after: null, landed: false };
+    roundShots.set(n, shots);
+    const shot = await photograph(`round-${n}-before.png`);
+    shots.before = shot;
+    if (last?.landed && last.before && samePage(last.before.url, shot.url) && samePlace(last.before.place, shot.place)) {
+      last.after = shot;
+    }
+  };
+
+  /*
     True from Send until the round is announced.
 
     The page says "waiting" the moment Send is pressed, but the measuring and
@@ -973,6 +1015,8 @@ export async function runAnnotate({
       const [before, snapshot] = await Promise.all([
         // The page's two measurements share it, so they go one after the other.
         (async () => {
+          // Bounded like the measuring below; a round with no picture is still a round.
+          await Promise.race([photographBefore(round), new Promise((r) => setTimeout(r, 3000))]).catch(() => {});
           appearance = await appearanceOf();
           return Promise.race([countFaults(), new Promise((r) => setTimeout(() => r(null), 3000))]);
         })().catch(() => null),
@@ -1091,6 +1135,7 @@ export async function runAnnotate({
     const result = await undoChanges(projectDir, changes);
     if (!result.ok) return result;
     roundFiles.delete(n);
+    roundShots.delete(n);
 
     // Nothing is left on the page to judge. The overlay switches itself, but
     // the window's own phase must not depend on that call coming back.
@@ -1124,6 +1169,64 @@ export async function runAnnotate({
       }
     }, 1500);
     return { ok: true, restored: result.restored };
+  });
+
+  /*
+    A round, before and after, from the same spot on the page.
+
+    `key` names the round; without one it is the latest to have landed. Only the
+    latest can be photographed now — an older round's page is gone unless the
+    next Send caught it — and only from where it was sent, so the page is moved
+    there and __aynaCompareDone puts it back. Every refusal says what would make
+    it work, because the page being elsewhere is the user's to fix.
+  */
+  await page.exposeFunction('__aynaCompare', async (key = null) => {
+    const landed = [...roundShots].filter(([, s]) => s.landed).at(-1)?.[0];
+    const n = key === null ? landed : roundOf(key);
+    if (n === null) return { ok: false, reason: 'That round was in an earlier window' };
+    const shots = roundShots.get(n);
+    if (!shots?.before || !shots.landed) return { ok: false, reason: 'There is no picture from before this round' };
+    const { before } = shots;
+
+    let reason = 'The page was somewhere else when the next round was sent, so this one has no “after”';
+    try {
+      if (n === [...roundShots.keys()].at(-1) && phase !== 'awaiting-claude') {
+        const from = await readPlace(page);
+        if (!samePage(before.url, page.url())) {
+          const { pathname, hash } = new URL(before.url);
+          reason = `This round was sent from ${pathname + hash} — open it to compare`;
+        } else if (Math.abs(from.width - before.place.width) > 1) {
+          const [was, is] = [before.place.width, from.width].map(Math.round);
+          reason = `The page was ${was}px wide when this round was sent and is ${is}px now — resize it to compare`;
+        } else {
+          compareFrom ??= from;
+          await goToPlace(page, before.place);
+          shots.after = await photograph(`round-${n}-after.png`);
+        }
+      }
+      if (!shots.after) return { ok: false, reason };
+
+      const [was, now] = await Promise.all([readFile(before.file), readFile(shots.after.file)]);
+      const scale = Math.round((pngSize(was).width / before.place.width) * 100) / 100;
+      return {
+        ok: true,
+        round: n,
+        scale,
+        // The crop begins on a whole pixel, which can be a fraction left of the app's edge.
+        shift: Math.floor(before.place.left * scale) / scale - before.place.left,
+        before: was.toString('base64'),
+        after: now.toString('base64'),
+        ...diffShots(decodePng(was), decodePng(now), scale),
+      };
+    } catch (err) {
+      return { ok: false, reason: 'Could not compare: ' + err.message.split('\n')[0] };
+    }
+  });
+
+  await page.exposeFunction('__aynaCompareDone', async () => {
+    const back = compareFrom;
+    compareFrom = null;
+    if (back) await goToPlace(page, back).catch(() => {});
   });
 
   // One file's diff from one round, as lines for the panel. See rounds.mjs.
@@ -1459,6 +1562,7 @@ export async function runAnnotate({
     count: comments.length,
     pending: comments.filter((c) => c.status !== 'approved').length,
     resumed,
+    compare: Boolean([...roundShots.values()].filter((s) => s.landed).at(-1)?.before),
   }));
 
   /*
@@ -1682,6 +1786,8 @@ export async function runAnnotate({
       */
       const changes = roundSnapshot ? await roundChanges(roundSnapshot, roundEdits).catch(() => []) : [];
       roundFiles.set(round, changes);
+      const shots = roundShots.get(round);
+      if (shots) shots.landed = true;
       roundSnapshot = null;
       roundEdits.clear();
       const cssOnly = changes.length > 0 && changes.every((c) => /\.css$/i.test(c.file) && c.status !== 'deleted');
@@ -1695,6 +1801,7 @@ export async function runAnnotate({
         via: reason,
         reloaded: !changedItself && !swapped,
         swapped,
+        compare: Boolean(shots?.before),
         files: changes.map(({ file, status, added, removed }) => ({ file, status, added, removed })),
       });
 

@@ -170,6 +170,13 @@ and says so — `No new faults · 8 already there`, or what the round added.
 **Undo this round** puts its files back, and refuses if anything has touched
 them since.
 
+**Compare** slides the page as it was before the round over the page as it is now,
+from the same spot. Drag the edge, or use **← →**. What changed is outlined, and
+what only got pushed along is said in words — `1 area changed · the rest moved
+down 16px` — so a small fix is easy to find on a long page.
+
+![Compare: the page before the round on the left of the edge, after it on the right, and how far the content moved](docs/screens/12-compare.png)
+
 Nothing is approved on your behalf. Closing the window keeps whatever you did not
 judge.
 
@@ -502,6 +509,10 @@ Written down because finding these mid-task is worse than reading them here.
 **Nothing inside a `<canvas>` can be measured.** Diagram editors, charts, maps and
 3D are pixels with no DOM behind them, so `audit` sees one element where you see a
 hundred. Draw round a region and comment on it instead — the crop is the message.
+
+**Compare shows the part of the page you sent the round from.** A change further up
+or down is not in the picture, and an earlier round can be compared only if the
+page was still in that spot when the next one was sent.
 
 **Source mapping is a grep, not a compiler.** It matches ids, class names and text
 back through your files: fine for HTML, JSX, Vue and Svelte, often empty on

@@ -146,6 +146,9 @@
   // drawn — and reads drawerOpen — long before execution reaches them.
   let scrim = null;
   let drawerOpen = false;
+  // The open before/after, and the line said instead when there can't be one.
+  let compare = null;
+  let compareSaid = null;
 
   function start() {
   const css = document.createElement('style');
@@ -765,6 +768,7 @@
     .${NS}-bar button svg { width: 14px; height: 14px; flex: none; }
     .${NS}-bar [data-act=overflow] { display: none; font-size: 16px; letter-spacing: .05em; }
     .${NS}-overflow { display: contents; }
+    .${NS}-bar [data-act=compare][hidden] { display: none; }
     /*
       After the generic rule on purpose: same specificity, so source order
       decides. Written above it, every unselected mode inherited the primary blue,
@@ -1130,6 +1134,46 @@
     .${NS}-pin[data-id]:hover .${NS}-pin-edit { display: block; }
     .${NS}-pin-edit:hover { background: var(--ayna-accent, #de9446); color: var(--ayna-on-accent, #0a0a0a); }
     /*
+      Before and after, over the app's own area and nothing of ayna's.
+
+      Above the verdict markers, which belong to the live page, and under the
+      bar and the rail, so the round being compared stays readable beside it.
+    */
+    .${NS}-compare {
+      position: fixed; z-index: 2147483645; overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none;
+      left: var(--ayna-inset-left, 0px); right: 0; top: var(--ayna-inset-top, 0px); bottom: var(--ayna-inset-bottom, 0px);
+      background: var(--ayna-surface, #0a0a0b); cursor: ew-resize; --at: 100%;
+      font: 13px/1.4 -apple-system, system-ui, sans-serif;
+    }
+    .${NS}-compare canvas { position: absolute; left: 0; top: 0; display: block; pointer-events: none; }
+    .${NS}-compare canvas + canvas { clip-path: inset(0 calc(100% - var(--at)) 0 0); }
+    .${NS}-compare-edge {
+      position: absolute; top: 0; bottom: 0; left: var(--at); width: 2px; margin-left: -1px;
+      background: var(--ayna-accent, #de9446); box-shadow: 0 0 0 1px rgba(0,0,0,.25); outline: none;
+    }
+    .${NS}-compare-edge::after {
+      content: '‹ ›'; position: absolute; left: 50%; top: 50%; width: 44px; height: 44px; margin: -22px 0 0 -22px;
+      border-radius: 50%; background: var(--ayna-accent, #de9446); color: var(--ayna-on-accent, #0a0a0a);
+      font: 700 17px/42px -apple-system, system-ui, sans-serif; text-align: center; box-shadow: 0 2px 10px rgba(0,0,0,.35);
+    }
+    .${NS}-compare-edge:focus-visible::after { outline: 3px solid var(--ayna-text, #f4f2ef); outline-offset: 2px; box-shadow: 0 0 0 7px #0a0a0a; }
+    .${NS}-compare-side {
+      position: absolute; top: 12px; padding: 4px 10px; border-radius: 999px; pointer-events: none;
+      background: var(--ayna-bar, #0d0d0f); color: var(--ayna-text, #f4f2ef); font-weight: 600; font-size: 12px;
+    }
+    .${NS}-compare-side[data-side=before] { right: 10px; }
+    .${NS}-compare-side[data-side=after] { left: 10px; }
+    .${NS}-compare-mark {
+      position: absolute; pointer-events: none; box-sizing: border-box; border-radius: 6px;
+      border: 2px solid var(--ayna-accent, #de9446); box-shadow: 0 0 0 1px rgba(0,0,0,.25), inset 0 0 0 1px rgba(0,0,0,.25);
+    }
+    .${NS}-compare:not([data-marks]) .${NS}-compare-mark { display: none; }
+    .${NS}-compare .${NS}-preview-bar { position: absolute; cursor: default; width: max-content; max-width: calc(100% - 24px); box-sizing: border-box; }
+    .${NS}-compare .${NS}-preview-bar span { white-space: normal; line-height: 1.35; }
+    .${NS}-compare .${NS}-preview-bar button { flex: none; min-height: var(--ayna-icon-tap, 28px); }
+    .${NS}-compare .${NS}-preview-bar button[aria-pressed=true] { background: var(--ayna-accent, #de9446); color: var(--ayna-on-accent, #0a0a0a); }
+    .${NS}-compare-said { padding: 12px 16px; max-width: min(440px, calc(100vw - 24px)); box-sizing: border-box; line-height: 1.4; width: max-content; }
+    /*
       Registered so it computes to pixels. Its value is the rail's clamp() of
       the window, and unregistered, getComputedStyle handed that back as text —
       so a crop could not tell where the app's area begins.
@@ -1265,6 +1309,7 @@
     });
     const leavingReview = state.phase === 'review' && phase !== 'review';
     clearInterval(state.listenTimer);
+    closeCompare();
     state.phase = phase;
     state.picking = phase === 'comment';
     if (leavingReview) clearReview();
@@ -1485,6 +1530,8 @@
         '<button data-act="overflow" class="' + NS + '-ghost" aria-label="More actions" aria-haspopup="true" ' +
         'aria-expanded="false">⋯</button>' +
         '<div class="' + NS + '-overflow">' +
+          '<button data-act="compare" hidden class="' + NS + '-ghost" ' +
+          'title="Slide between the page before this round and now">Compare</button>' +
           '<button data-act="more" class="' + NS + '-ghost" ' +
           'title="Go back to commenting without ending the review">Comment more</button>' +
           '<button data-act="approve-all" class="' + NS + '-ghost" ' +
@@ -1504,6 +1551,7 @@
     bar.querySelector('[data-act=overflow]').addEventListener('click', () => setMenu(!overflow.classList.contains(NS + '-open')));
     // Choosing anything in it closes it; the item's own handler still runs.
     overflow.addEventListener('click', () => setMenu(false));
+    bar.querySelector('[data-act=compare]').addEventListener('click', (ev) => toggleCompare(ev.currentTarget));
     bar.querySelector('[data-act=more]').addEventListener('click', () => {
       clearReview();
       state.seq = 0;
@@ -3520,7 +3568,12 @@
 
   async function updateReviewBar() {
     if (!bar || state.phase !== 'review' || !window.__aynaList) return;
-    const comments = await window.__aynaList().catch(() => []);
+    const [comments, now] = await Promise.all([
+      window.__aynaList().catch(() => []),
+      window.__aynaState?.().catch(() => null),
+    ]);
+    const compareButton = bar.querySelector('[data-act=compare]');
+    if (compareButton) compareButton.hidden = !now?.compare;
     const resolved = comments.filter((c) => c.status === 'approved').length;
     const label = bar.querySelector('.' + NS + '-progress');
     const left = comments.length - resolved;
@@ -4119,6 +4172,212 @@
   }
 
   /*
+    The page before a round, slid over the page after it.
+
+    "Looks right?" was asked about a change whose old version was already gone,
+    so the answer came from memory. Both photographs are of the same spot, so
+    dragging the edge across is the change itself and nothing else.
+
+    Drawn on canvases from bytes rather than as <img src="data:…">, which an
+    app whose content policy leaves data: out of img-src would show as nothing.
+  */
+  function closeCompare() {
+    compareSaid?.remove();
+    compareSaid = null;
+    if (!compare) return false;
+    const { el, size, opener } = compare;
+    compare = null;
+    size.disconnect();
+    el.remove();
+    window.__aynaCompareDone?.();
+    if (opener.isConnected) opener.focus({ preventScroll: true });
+    return true;
+  }
+
+  function sayCompare(text) {
+    compareSaid?.remove();
+    const said = document.createElement('div');
+    said.className = NS + '-preview-bar ' + NS + '-compare-said';
+    said.setAttribute('data-ayna', '1');
+    said.setAttribute('role', 'status');
+    said.textContent = text;
+    document.documentElement.appendChild(said);
+    compareSaid = said;
+    setTimeout(() => said.remove(), 6000);
+  }
+
+  async function paintPng(base64, { scale, shift }) {
+    const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+    const image = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+    const canvas = document.createElement('canvas');
+    canvas.width = image.width;
+    canvas.height = image.height;
+    // One image pixel to one screen pixel, or the text in both pictures goes soft.
+    canvas.style.left = shift + 'px';
+    canvas.style.width = image.width / scale + 'px';
+    canvas.style.height = image.height / scale + 'px';
+    canvas.getContext('2d').drawImage(image, 0, 0);
+    return canvas;
+  }
+
+  async function toggleCompare(opener, key = null) {
+    const open = compare?.opener === opener;
+    closeCompare();
+    if (open || opener.disabled) return;
+    opener.disabled = true;
+    const phase = state.phase;
+    try {
+      const shots = await window.__aynaCompare(key).catch((err) => ({ ok: false, reason: err.message }));
+      const canvases = shots?.ok ? await Promise.all([paintPng(shots.after, shots), paintPng(shots.before, shots)]) : null;
+      // A round landing or going out while this was being taken has moved on from it.
+      if (!canvases || state.phase !== phase) {
+        window.__aynaCompareDone?.();
+        if (shots && !shots.ok) sayCompare(shots.reason);
+        return;
+      }
+      if (drawerOpen) setDrawer(false);
+      closePanel();
+      showCompare(shots, canvases, opener);
+    } catch (err) {
+      window.__aynaCompareDone?.();
+      sayCompare('Could not compare: ' + err.message);
+    } finally {
+      opener.disabled = false;
+    }
+  }
+
+  function compareWords({ regions, moved, most }) {
+    const slid = moved ? 'moved ' + (moved > 0 ? 'down ' : 'up ') + Math.abs(moved) + 'px' : '';
+    if (most) return 'Most of this view changed';
+    if (!regions?.length) return slid ? 'Content ' + slid : 'Nothing changed in this part of the page';
+    return plural(regions.length, 'area') + ' changed' + (slid ? ' · the rest ' + slid : '');
+  }
+
+  function showCompare(shots, canvases, opener) {
+    const el = document.createElement('div');
+    el.className = NS + '-compare';
+    el.setAttribute('data-ayna', '1');
+    el.setAttribute('role', 'region');
+    el.setAttribute('aria-label', 'Round ' + shots.round + ', before and after');
+    el.append(...canvases);
+
+    const PAD = 4;
+    for (const r of shots.regions ?? []) {
+      const mark = document.createElement('div');
+      mark.className = NS + '-compare-mark';
+      mark.style.left = r.x + shots.shift - PAD + 'px';
+      mark.style.top = r.y - PAD + 'px';
+      mark.style.width = r.width + PAD * 2 + 'px';
+      mark.style.height = r.height + PAD * 2 + 'px';
+      el.appendChild(mark);
+    }
+    const edge = document.createElement('div');
+    edge.className = NS + '-compare-edge';
+    edge.tabIndex = 0;
+    edge.setAttribute('role', 'slider');
+    edge.setAttribute('aria-label', 'How much of the page before to show');
+    edge.setAttribute('aria-valuemin', '0');
+    edge.setAttribute('aria-valuemax', '100');
+    // On the edge, each naming its own side: in the corners they sat on the
+    // app's logo and its main button, and slid over the wrong picture.
+    for (const name of ['Before', 'After']) {
+      const side = document.createElement('div');
+      side.className = NS + '-compare-side';
+      side.dataset.side = name.toLowerCase();
+      side.textContent = name;
+      edge.appendChild(side);
+    }
+    el.appendChild(edge);
+
+    const foot = document.createElement('div');
+    foot.className = NS + '-preview-bar';
+    const words = document.createElement('span');
+    words.textContent = compareWords(shots);
+    foot.appendChild(words);
+    if (shots.regions?.length) {
+      const marks = document.createElement('button');
+      marks.type = 'button';
+      marks.dataset.act = 'compare-marks';
+      marks.textContent = 'Outlines';
+      const show = (on) => {
+        el.toggleAttribute('data-marks', on);
+        marks.setAttribute('aria-pressed', String(on));
+      };
+      show(true);
+      marks.addEventListener('click', () => show(!el.hasAttribute('data-marks')));
+      foot.appendChild(marks);
+    }
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.dataset.act = 'compare-close';
+    close.textContent = 'Close';
+    close.addEventListener('click', closeCompare);
+    foot.appendChild(close);
+    el.appendChild(foot);
+
+    let at = 100;
+    const move = (to) => {
+      at = Math.min(100, Math.max(0, to));
+      el.style.setProperty('--at', at + '%');
+      edge.setAttribute('aria-valuenow', String(Math.round(at)));
+    };
+
+    let sweep = 0;
+    const take = () => cancelAnimationFrame(sweep);
+    const follow = (ev) => {
+      const box = el.getBoundingClientRect();
+      move(((ev.clientX - box.left) / box.width) * 100);
+    };
+    el.addEventListener('pointerdown', (ev) => {
+      if (ev.button !== 0 || foot.contains(ev.target)) return;
+      ev.preventDefault();
+      take();
+      edge.focus({ preventScroll: true });
+      el.setPointerCapture(ev.pointerId);
+      follow(ev);
+    });
+    el.addEventListener('pointermove', (ev) => {
+      if (el.hasPointerCapture(ev.pointerId)) follow(ev);
+    });
+    // The page is standing where the photographs were taken; it must stay there.
+    el.addEventListener('wheel', (ev) => ev.preventDefault(), { passive: false });
+    edge.addEventListener('keydown', (ev) => {
+      const step = ev.shiftKey ? 10 : 2;
+      const to = { ArrowLeft: at - step, ArrowRight: at + step, Home: 0, End: 100 }[ev.key];
+      if (to === undefined) return;
+      // An app listening for arrows on the document would act on these too.
+      ev.preventDefault();
+      ev.stopPropagation();
+      take();
+      move(to);
+    });
+
+    document.documentElement.appendChild(el);
+    const width = el.clientWidth;
+    // The photographs are of one width; at another they are of some other page.
+    const size = new ResizeObserver(() => {
+      if (el.clientWidth !== width) closeCompare();
+    });
+    size.observe(el);
+    compare = { el, size, opener };
+    edge.focus({ preventScroll: true });
+
+    // Open on the old page and wipe to the middle, which shows what the edge does.
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      move(50);
+      return;
+    }
+    move(100);
+    const began = performance.now();
+    const frame = (t) => {
+      const p = Math.min(1, Math.max(0, (t - began) / 700));
+      move(100 - 50 * (1 - (1 - p) ** 3));
+      if (p < 1) sweep = requestAnimationFrame(frame);
+    };
+    sweep = requestAnimationFrame(frame);
+  }
+
+  /*
     The way back from a round, on the round.
 
     Two steps, because it rewrites files: the first press says how many, the
@@ -4311,6 +4570,7 @@
       if (files.length) row.appendChild(fileList(e.key, files));
       card.files = files;
       card.key = e.key;
+      card.compare = Boolean(e.compare);
       setCard(card, 'ready');
       return true;
     }
@@ -4321,8 +4581,19 @@
       addToCard(card, item({ lane: 'ayna', at: e.at, ...gateWords(e) }));
       // Offered once the round has finished landing — the check is the last
       // step of that — so an undo never races the reload that shows the change.
-      if (card.files?.length && card.state !== 'undone' && !card.el.querySelector('.' + NS + '-round-acts')) {
-        card.el.appendChild(undoControl(card.key ?? e.round, card.files));
+      if (card.state !== 'undone' && !card.el.querySelector('.' + NS + '-round-acts')) {
+        const acts = card.files?.length ? undoControl(card.key ?? e.round, card.files) : document.createElement('div');
+        acts.className = NS + '-round-acts';
+        if (card.compare) {
+          const compare = document.createElement('button');
+          compare.type = 'button';
+          compare.dataset.act = 'compare-round';
+          compare.textContent = 'Compare';
+          compare.title = 'Slide between the page before this round and after it';
+          compare.addEventListener('click', () => toggleCompare(compare, card.key));
+          acts.prepend(compare);
+        }
+        if (acts.firstChild) card.el.appendChild(acts);
       }
       return true;
     }
@@ -4421,6 +4692,7 @@
   }
   function closeLayers() {
     if (setMenu(false)) return true;
+    if (closeCompare()) return true;
     if (panel) {
       closePanel();
       return true;
@@ -4948,6 +5220,7 @@
     consoleEl?.remove();
     consoleEl = null;
     closePanel();
+    closeCompare();
     clearReview();
     if (hl) hl.remove();
     if (bar) bar.remove();
