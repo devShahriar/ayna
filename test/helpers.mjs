@@ -48,11 +48,21 @@ export async function launchBrowser() {
   does not on Linux CI. Clicking through the menu when the button is tucked
   away keeps a test about closing, or about a second round, from depending on
   the font it happens to run with.
+
+  Looked for again if the click misses: the bar fills in a moment after a
+  verdict, and its longer words can move the button between the look and the
+  click.
 */
 export async function press(page, act) {
   const target = page.locator(`[data-act=${act}]`);
-  if (!(await target.isVisible())) await page.click('[data-act=overflow]');
-  await target.click();
+  await eventually(
+    async () => {
+      if (!(await target.isVisible())) await page.click('[data-act=overflow]', { timeout: 2000 });
+      await target.click({ timeout: 2000 });
+      return true;
+    },
+    { timeout: 20000 },
+  );
 }
 
 /*
