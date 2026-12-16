@@ -7,7 +7,7 @@ import path from 'node:path';
 import { gotoSettled, reloadSettled } from './browser.mjs';
 import { listeners, activeWorkers } from './review-actors.mjs';
 import { cropPng, decodePng, pngSize } from './png.mjs';
-import { readPlace, goToPlace, samePlace, diffShots } from './compare.mjs';
+import { readPlace, goToPlace, sameSize, samePlace, diffShots } from './compare.mjs';
 import { snapshotProject, roundChanges, hunks, undoChanges } from './rounds.mjs';
 import { SKIP_DIRS, isTestPath } from './skipdirs.mjs';
 import { themeTokens } from './theme.mjs';
@@ -949,22 +949,18 @@ export async function runAnnotate({
     the last moment the page still shows this round and nothing after it.
   */
   const roundShots = new Map();
-  let compareFrom = null;
+  const latestLanded = () => [...roundShots].findLast(([, shots]) => shots.landed);
   const photograph = async (name) => {
-    // Send redraws the bar, and a bar a pixel shorter moves the whole page up:
-    // cropped by where it used to be, every edge on the page read as changed.
-    let place = await readPlace(page);
+    let place;
     let png;
-    for (let tries = 0; tries < 3; tries += 1) {
-      ({ png } = await captureRegion(
-        page,
-        { x: place.x + place.left, y: place.y + place.top, width: place.width, height: place.height },
-        0,
-      ));
-      const now = await readPlace(page);
-      const held = now.top === place.top && now.left === place.left && samePlace(now, place);
+    let now = await readPlace(page);
+    // Send redraws the bar, and a bar one pixel shorter moves the whole page up:
+    // cropped by where it used to be, every edge on the page read as changed.
+    for (let tries = 0; tries < 3 && JSON.stringify(now) !== JSON.stringify(place); tries += 1) {
       place = now;
-      if (held) break;
+      const { x, y, left, top, width, height } = place;
+      ({ png } = await captureRegion(page, { x: x + left, y: y + top, width, height }, 0));
+      now = await readPlace(page);
     }
     const file = path.join(outDir, name);
     await writeFile(file, png);
@@ -974,9 +970,14 @@ export async function runAnnotate({
     const last = [...roundShots.values()].at(-1);
     const shots = { before: null, after: null, landed: false };
     roundShots.set(n, shots);
-    const shot = await photograph(`round-${n}-before.png`);
+    // Bounded like the measuring, and a picture that arrives late is dropped: by
+    // then it may be of a page somebody is already editing.
+    const shot = await Promise.race([
+      photograph(`round-${n}-before.png`),
+      new Promise((r) => setTimeout(() => r(null), 3000)),
+    ]).catch(() => null);
     shots.before = shot;
-    if (last?.landed && last.before && samePage(last.before.url, shot.url) && samePlace(last.before.place, shot.place)) {
+    if (shot && last?.landed && last.before && samePage(last.before.url, shot.url) && samePlace(last.before.place, shot.place)) {
       last.after = shot;
     }
   };
@@ -1015,8 +1016,7 @@ export async function runAnnotate({
       const [before, snapshot] = await Promise.all([
         // The page's two measurements share it, so they go one after the other.
         (async () => {
-          // Bounded like the measuring below; a round with no picture is still a round.
-          await Promise.race([photographBefore(round), new Promise((r) => setTimeout(r, 3000))]).catch(() => {});
+          await photographBefore(round);
           appearance = await appearanceOf();
           return Promise.race([countFaults(), new Promise((r) => setTimeout(() => r(null), 3000))]);
         })().catch(() => null),
@@ -1174,53 +1174,51 @@ export async function runAnnotate({
   /*
     A round, before and after, from the same spot on the page.
 
-    `key` names the round; without one it is the latest to have landed. Only the
-    latest can be photographed now — an older round's page is gone unless the
-    next Send caught it — and only from where it was sent, so the page is moved
-    there and __aynaCompareDone puts it back. Every refusal says what would make
-    it work, because the page being elsewhere is the user's to fix.
+    Only the latest round can be photographed now, and only from where it was
+    sent: the page is moved there, and __aynaCompareDone puts it back. An
+    earlier round's page is gone unless the next Send caught it. Every refusal
+    says what would make it work, since the page being elsewhere is the user's
+    to fix.
   */
-  await page.exposeFunction('__aynaCompare', async (key = null) => {
-    const landed = [...roundShots].filter(([, s]) => s.landed).at(-1)?.[0];
-    const n = key === null ? landed : roundOf(key);
-    if (n === null) return { ok: false, reason: 'That round was in an earlier window' };
+  let compareFrom = null;
+  await page.exposeFunction('__aynaCompare', async (key) => {
+    const refuse = (reason) => ({ ok: false, reason });
+    const n = roundOf(key);
+    if (n === null) return refuse('That round was in an earlier window');
     const shots = roundShots.get(n);
-    if (!shots?.before || !shots.landed) return { ok: false, reason: 'There is no picture from before this round' };
-    const { before } = shots;
+    if (!shots?.landed || !shots.before) return refuse('There is no picture from before this round');
+    const { url, place, file } = shots.before;
 
     let reason = 'The page was somewhere else when the next round was sent, so this one has no “after”';
-    try {
-      if (n === [...roundShots.keys()].at(-1) && phase !== 'awaiting-claude') {
-        const from = await readPlace(page);
-        if (!samePage(before.url, page.url())) {
-          const { pathname, hash } = new URL(before.url);
-          reason = `This round was sent from ${pathname + hash} — open it to compare`;
-        } else if (Math.abs(from.width - before.place.width) > 1) {
-          const [was, is] = [before.place.width, from.width].map(Math.round);
-          reason = `The page was ${was}px wide when this round was sent and is ${is}px now — resize it to compare`;
-        } else {
-          compareFrom ??= from;
-          await goToPlace(page, before.place);
-          shots.after = await photograph(`round-${n}-after.png`);
-        }
+    if (n === [...roundShots.keys()].at(-1) && phase !== 'awaiting-claude') {
+      const here = await readPlace(page);
+      if (!samePage(url, page.url())) {
+        const { pathname, hash } = new URL(url);
+        reason = `This round was sent from ${pathname + hash} — open it to compare`;
+      } else if (!sameSize(here, place)) {
+        reason = `The page was ${Math.round(place.width)}px wide when this round was sent — put the window back to compare`;
+      } else {
+        compareFrom = here;
+        await goToPlace(page, place);
+        shots.after = await photograph(`round-${n}-after.png`);
       }
-      if (!shots.after) return { ok: false, reason };
-
-      const [was, now] = await Promise.all([readFile(before.file), readFile(shots.after.file)]);
-      const scale = Math.round((pngSize(was).width / before.place.width) * 100) / 100;
-      return {
-        ok: true,
-        round: n,
-        scale,
-        // The crop begins on a whole pixel, which can be a fraction left of the app's edge.
-        shift: Math.floor(before.place.left * scale) / scale - before.place.left,
-        before: was.toString('base64'),
-        after: now.toString('base64'),
-        ...diffShots(decodePng(was), decodePng(now), scale),
-      };
-    } catch (err) {
-      return { ok: false, reason: 'Could not compare: ' + err.message.split('\n')[0] };
     }
+    if (!shots.after) return refuse(reason);
+
+    const [before, after] = await Promise.all([readFile(file), readFile(shots.after.file)]);
+    // Measured, not devicePixelRatio: under an emulated viewport a capture can be
+    // one pixel to the CSS pixel whatever the page is told its density is.
+    const scale = Math.round((pngSize(before).width / place.width) * 100) / 100;
+    return {
+      ok: true,
+      round: n,
+      scale,
+      // The crop begins on a whole pixel, which can be a fraction left of the app's edge.
+      shift: Math.floor(place.left * scale) / scale - place.left,
+      before: before.toString('base64'),
+      after: after.toString('base64'),
+      ...diffShots(decodePng(before), decodePng(after), scale),
+    };
   });
 
   await page.exposeFunction('__aynaCompareDone', async () => {
@@ -1562,7 +1560,8 @@ export async function runAnnotate({
     count: comments.length,
     pending: comments.filter((c) => c.status !== 'approved').length,
     resumed,
-    compare: Boolean([...roundShots.values()].filter((s) => s.landed).at(-1)?.before),
+    // The round the bar's Compare button opens, when it can be compared.
+    compare: latestLanded()?.[1].before ? roundKey(latestLanded()[0]) : null,
   }));
 
   /*

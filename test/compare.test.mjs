@@ -79,8 +79,11 @@ describe('comparing a round in the window', { skip: !hasBrowser && 'AYNA_SKIP_BR
     );
     const server = await serveStatic(site, port);
     try {
+      const viewport = { width: 1200, height: 700 };
+      // A dense screen, where a photograph drawn at the wrong scale shows.
+      const context = await browser.newContext({ viewport, deviceScaleFactor: 2 });
       await runAnnotate({
-        browser, url: server.url, outDir: out, projectDir: site, viewport: { width: 1200, height: 700 },
+        browser, context, url: server.url, outDir: out, projectDir: site, viewport,
         onReady: async (page) => {
           const round = async (sel, rule) => {
             await page.click(sel);
@@ -125,10 +128,12 @@ describe('comparing a round in the window', { skip: !hasBrowser && 'AYNA_SKIP_BR
       // The old page whole, then the new one, below the changed line and above the controls.
       const edge = page.locator('.ayna-ov-compare-edge');
       const box = await page.locator('.ayna-ov-compare').boundingBox();
+      const picture = await page.locator('.ayna-ov-compare canvas').first().boundingBox();
+      assert.ok(Math.abs(picture.width - box.width) <= 1, 'drawn at the size the page is');
       const top = line.y + line.height + 30;
       const strip = async (key) => {
         await edge.press(key);
-        const shot = await page.screenshot();
+        const shot = await page.screenshot({ scale: 'css' });
         return decodePng(cropPng(shot, { x: box.x + 40, y: top, width: box.width - 80, height: box.y + box.height - 90 - top }));
       };
       const { regions, moved } = diffShots(await strip('End'), await strip('Home'));

@@ -1154,7 +1154,7 @@
     .${NS}-compare {
       position: fixed; z-index: 2147483645; overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none;
       left: var(--ayna-inset-left, 0px); right: 0; top: var(--ayna-inset-top, 0px); bottom: var(--ayna-inset-bottom, 0px);
-      background: var(--ayna-surface, #0a0a0b); cursor: ew-resize; --at: 100%;
+      background: var(--ayna-surface, #0a0a0b); cursor: ew-resize;
       font: 13px/1.4 -apple-system, system-ui, sans-serif;
     }
     .${NS}-compare canvas { position: absolute; left: 0; top: 0; display: block; pointer-events: none; }
@@ -1189,7 +1189,7 @@
       position: absolute; pointer-events: none; box-sizing: border-box; border-radius: 6px;
       border: 2px solid var(--ayna-accent, #de9446); box-shadow: 0 0 0 1px rgba(0,0,0,.25), inset 0 0 0 1px rgba(0,0,0,.25);
     }
-    .${NS}-compare:not([data-marks]) .${NS}-compare-mark { display: none; }
+    .${NS}-compare-mark[hidden] { display: none; }
     .${NS}-compare .${NS}-preview-bar { position: absolute; cursor: default; width: max-content; max-width: calc(100% - 24px); box-sizing: border-box; }
     .${NS}-compare .${NS}-preview-bar span { white-space: normal; line-height: 1.35; }
     .${NS}-compare .${NS}-preview-bar button { flex: none; min-height: var(--ayna-icon-tap, 28px); }
@@ -1578,7 +1578,7 @@
     bar.querySelector('[data-act=overflow]').addEventListener('click', () => setMenu(!overflow.classList.contains(NS + '-open')));
     // Choosing anything in it closes it; the item's own handler still runs.
     overflow.addEventListener('click', () => setMenu(false));
-    bar.querySelector('[data-act=compare]').addEventListener('click', (ev) => toggleCompare(ev.currentTarget));
+    bar.querySelector('[data-act=compare]').addEventListener('click', ({ currentTarget: b }) => toggleCompare(b, b.dataset.key));
     bar.querySelector('[data-act=more]').addEventListener('click', () => {
       clearReview();
       state.seq = 0;
@@ -3599,8 +3599,11 @@
       window.__aynaList().catch(() => []),
       window.__aynaState?.().catch(() => null),
     ]);
-    const compareButton = bar.querySelector('[data-act=compare]');
-    if (compareButton) compareButton.hidden = !now?.compare;
+    const slide = bar.querySelector('[data-act=compare]');
+    if (slide) {
+      slide.hidden = !now?.compare;
+      slide.dataset.key = now?.compare ?? '';
+    }
     const resolved = comments.filter((c) => c.status === 'approved').length;
     const label = bar.querySelector('.' + NS + '-progress');
     const left = comments.length - resolved;
@@ -4204,191 +4207,174 @@
     "Looks right?" was asked about a change whose old version was already gone,
     so the answer came from memory. Both photographs are of the same spot, so
     dragging the edge across is the change itself and nothing else.
-
-    Drawn on canvases from bytes rather than as <img src="data:…">, which an
-    app whose content policy leaves data: out of img-src would show as nothing.
   */
   function closeCompare() {
     compareSaid?.remove();
     compareSaid = null;
     if (!compare) return false;
-    const { el, size, opener } = compare;
+    const { el, resized, opener } = compare;
     compare = null;
-    size.disconnect();
+    resized.disconnect();
     el.remove();
-    window.__aynaCompareDone?.();
+    window.__aynaCompareDone();
     if (opener.isConnected) opener.focus({ preventScroll: true });
     return true;
   }
 
-  function sayCompare(text) {
-    compareSaid?.remove();
-    const said = document.createElement('div');
-    said.className = NS + '-preview-bar ' + NS + '-compare-said';
-    said.setAttribute('data-ayna', '1');
-    said.setAttribute('role', 'status');
-    said.textContent = text;
-    document.documentElement.appendChild(said);
-    compareSaid = said;
-    setTimeout(() => said.remove(), 6000);
-  }
-
-  /*
-    One photograph on a canvas. `gap` opens `by` rows of blank at `y`, by
-    repeating the row above, or takes that many out when it is negative.
-  */
-  function paintShot(canvas, image, { scale, shift }, gap = null) {
-    const ctx = canvas.getContext('2d');
-    canvas.width = image.width;
-    canvas.height = image.height + (gap?.by ?? 0);
-    // One image pixel to one screen pixel, or the text in both pictures goes soft.
-    canvas.style.left = shift + 'px';
-    canvas.style.width = canvas.width / scale + 'px';
-    canvas.style.height = canvas.height / scale + 'px';
-    if (!gap) {
-      ctx.drawImage(image, 0, 0);
-      return;
-    }
-    const { y, by } = gap;
-    const rows = (from, to, n, height = n) => n > 0 && ctx.drawImage(image, 0, from, image.width, n, 0, to, image.width, height);
-    rows(0, 0, y);
-    if (by > 0) rows(Math.max(0, y - 1), y, 1, by);
-    const rest = by > 0 ? y : y - by;
-    rows(rest, y + Math.max(0, by), image.height - rest);
-  }
-
-  const readShot = (base64) =>
-    createImageBitmap(new Blob([Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))], { type: 'image/png' }));
-
-  async function toggleCompare(opener, key = null) {
+  async function toggleCompare(opener, key) {
     const open = compare?.opener === opener;
     closeCompare();
-    if (open || opener.disabled) return;
+    if (open) return;
     opener.disabled = true;
     const phase = state.phase;
     try {
-      const shots = await window.__aynaCompare(key).catch((err) => ({ ok: false, reason: err.message }));
-      const images = shots?.ok ? await Promise.all([readShot(shots.after), readShot(shots.before)]) : null;
-      // A round landing or going out while this was being taken has moved on from it.
-      if (!images || state.phase !== phase) {
-        window.__aynaCompareDone?.();
-        if (shots && !shots.ok) sayCompare(shots.reason);
+      const shots = await window.__aynaCompare(key);
+      if (!shots.ok) throw new Error(shots.reason);
+      const [before, after] = await Promise.all([readShot(shots.before), readShot(shots.after)]);
+      // A round sent or landed while this was being taken has moved on from it.
+      if (state.phase !== phase) {
+        window.__aynaCompareDone();
         return;
       }
-      if (drawerOpen) setDrawer(false);
+      setDrawer(false);
       closePanel();
-      showCompare(shots, images, opener);
+      showCompare({ ...shots, before, after }, opener);
     } catch (err) {
-      window.__aynaCompareDone?.();
-      sayCompare('Could not compare: ' + err.message);
+      window.__aynaCompareDone();
+      compareSaid = document.createElement('div');
+      compareSaid.className = NS + '-preview-bar ' + NS + '-compare-said';
+      compareSaid.setAttribute('data-ayna', '1');
+      compareSaid.setAttribute('role', 'status');
+      compareSaid.textContent = err.message.split('\n')[0];
+      document.documentElement.appendChild(compareSaid);
+      setTimeout((said) => said.remove(), 6000, compareSaid);
     } finally {
       opener.disabled = false;
     }
   }
 
-  function compareWords({ regions, moved, most }) {
-    const slid = moved ? 'moved ' + (moved > 0 ? 'down ' : 'up ') + Math.abs(moved) + 'px' : '';
-    if (most) return 'Most of this view changed';
-    if (!regions?.length) return slid ? 'Content ' + slid : 'Nothing changed in this part of the page';
-    return plural(regions.length, 'area') + ' changed' + (slid ? ' · the rest ' + slid : '');
+  function compareButton(key) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.dataset.act = 'compare-round';
+    button.innerHTML = COMPARE_ICON + 'Compare';
+    button.title = 'Slide between the page before this round and after it';
+    button.addEventListener('click', () => toggleCompare(button, key));
+    return button;
   }
 
-  function showCompare(shots, [after, before], opener) {
+  // Bytes onto a canvas, not <img src="data:…">: an app whose content policy
+  // leaves data: out of img-src would show nothing.
+  const readShot = (base64) =>
+    createImageBitmap(new Blob([Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))], { type: 'image/png' }));
+
+  /** Draw a photograph, with `by` blank rows opened at `y`, or that many taken out when negative. */
+  function paintShot(canvas, image, { scale, shift }, { y, by } = { y: image.height, by: 0 }) {
+    canvas.width = image.width;
+    canvas.height = image.height + by;
+    // One image pixel to one screen pixel, or the text in both pictures goes soft.
+    canvas.style.left = shift + 'px';
+    canvas.style.width = canvas.width / scale + 'px';
+    canvas.style.height = canvas.height / scale + 'px';
+    const ctx = canvas.getContext('2d');
+    const rows = (from, n, to, height = n) => ctx.drawImage(image, 0, from, image.width, n, 0, to, image.width, height);
+    const rest = y - Math.min(0, by);
+    rows(0, y, 0);
+    if (by > 0) rows(y - 1, 1, y, by);
+    if (rest < image.height) rows(rest, image.height - rest, rest + by);
+  }
+
+  function compareWords({ regions, moved, most }) {
+    const slid = moved && 'moved ' + (moved > 0 ? 'down ' : 'up ') + Math.abs(moved) + 'px';
+    if (most) return 'Most of this view changed';
+    if (regions.length) return plural(regions.length, 'area') + ' changed' + (slid ? ' · the rest ' + slid : '');
+    return slid ? 'Content ' + slid : 'Nothing changed in this part of the page';
+  }
+
+  function showCompare(shots, opener) {
+    const { regions, align, scale, shift } = shots;
     const el = document.createElement('div');
     el.className = NS + '-compare';
     el.setAttribute('data-ayna', '1');
     el.setAttribute('role', 'region');
     el.setAttribute('aria-label', 'Round ' + shots.round + ', before and after');
-    const [under, over] = [document.createElement('canvas'), document.createElement('canvas')];
-    el.append(under, over);
+    // The old page is on top, clipped at the edge. The names travel with the
+    // edge, each on its own side of it.
+    el.innerHTML =
+      '<canvas></canvas><canvas></canvas>' +
+      '<div class="' + NS + '-compare-edge" tabindex="0" role="slider" aria-valuemin="0" aria-valuemax="100" ' +
+        'aria-label="How much of the page before to show">' +
+        '<div class="' + NS + '-compare-grip"><span>Before</span><i>' +
+          '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" ' +
+          'stroke-linejoin="round" aria-hidden="true"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5"/></svg>' +
+        '</i><span>After</span></div>' +
+      '</div>' +
+      '<div class="' + NS + '-preview-bar"><span>' + compareWords(shots) + '</span>' +
+        (align ? '<button type="button" data-act="compare-align" aria-pressed="true" ' +
+          'title="Hold what only moved level across the edge. Off shows both pages exactly as they were.">Line up</button>' : '') +
+        (regions.length ? '<button type="button" data-act="compare-marks" aria-pressed="true">Outlines</button>' : '') +
+        '<button type="button" data-act="compare-close">Close</button>' +
+      '</div>';
+    const [after, before] = el.querySelectorAll('canvas');
+    const edge = el.querySelector('.' + NS + '-compare-edge');
+    const foot = el.querySelector('.' + NS + '-preview-bar');
 
     const PAD = 4;
-    const outlines = (shots.regions ?? []).map((r) => {
+    const marks = regions.map((r) => {
       const mark = document.createElement('div');
       mark.className = NS + '-compare-mark';
-      mark.style.left = r.x + shots.shift - PAD + 'px';
+      mark.style.left = r.x + shift - PAD + 'px';
       mark.style.width = r.width + PAD * 2 + 'px';
       mark.style.height = r.height + PAD * 2 + 'px';
-      el.appendChild(mark);
-      return { mark, y: r.y };
+      edge.before(mark);
+      return mark;
     });
     // What only moved, held level across the edge; or both pages exactly as they were.
-    const { align } = shots;
     const lineUp = (on) => {
-      const gapIn = (side) => (on && align?.side === side ? align : null);
-      paintShot(under, after, shots, gapIn('after'));
-      paintShot(over, before, shots, gapIn('before'));
-      const opened = gapIn('after');
-      for (const { mark, y } of outlines) {
-        mark.style.top = y - PAD + (opened && y * shots.scale >= opened.y ? opened.by / shots.scale : 0) + 'px';
-      }
-    };
-    lineUp(Boolean(align));
-    const edge = document.createElement('div');
-    edge.className = NS + '-compare-edge';
-    edge.tabIndex = 0;
-    edge.setAttribute('role', 'slider');
-    edge.setAttribute('aria-label', 'How much of the page before to show');
-    edge.setAttribute('aria-valuemin', '0');
-    edge.setAttribute('aria-valuemax', '100');
-    // The names travel with the edge, each on its own side of it.
-    edge.innerHTML =
-      '<div class="' + NS + '-compare-grip"><span>Before</span><i>' +
-      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" ' +
-      'stroke-linejoin="round" aria-hidden="true"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5"/></svg></i><span>After</span></div>';
-    el.appendChild(edge);
-
-    const foot = document.createElement('div');
-    foot.className = NS + '-preview-bar';
-    const words = document.createElement('span');
-    words.textContent = compareWords(shots);
-    foot.appendChild(words);
-    const toggle = (act, text, title, set) => {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.dataset.act = act;
-      b.textContent = text;
-      b.title = title;
-      b.setAttribute('aria-pressed', 'true');
-      b.addEventListener('click', () => {
-        const on = b.getAttribute('aria-pressed') !== 'true';
-        b.setAttribute('aria-pressed', String(on));
-        set(on);
+      const gap = (side) => (on && align?.side === side ? align : undefined);
+      paintShot(after, shots.after, shots, gap('after'));
+      paintShot(before, shots.before, shots, gap('before'));
+      const opened = gap('after');
+      marks.forEach((mark, i) => {
+        const { y } = regions[i];
+        mark.style.top = y - PAD + (opened && y * scale >= opened.y ? opened.by / scale : 0) + 'px';
       });
-      foot.appendChild(b);
     };
-    if (align) {
-      toggle('compare-align', 'Line up', 'Hold what only moved level across the edge. Off shows both pages exactly as they were.', lineUp);
-    }
-    if (shots.regions?.length) {
-      el.toggleAttribute('data-marks', true);
-      toggle('compare-marks', 'Outlines', 'Outline what changed', (on) => el.toggleAttribute('data-marks', on));
-    }
-    const close = document.createElement('button');
-    close.type = 'button';
-    close.dataset.act = 'compare-close';
-    close.textContent = 'Close';
-    close.addEventListener('click', closeCompare);
-    foot.appendChild(close);
-    el.appendChild(foot);
+    lineUp(true);
 
-    let at = 100;
+    const switches = {
+      'compare-align': lineUp,
+      'compare-marks': (on) => marks.forEach((mark) => (mark.hidden = !on)),
+    };
+    foot.addEventListener('click', (ev) => {
+      const button = ev.target.closest('button');
+      if (button?.dataset.act === 'compare-close') closeCompare();
+      const set = switches[button?.dataset.act];
+      if (!set) return;
+      const on = button.getAttribute('aria-pressed') !== 'true';
+      button.setAttribute('aria-pressed', String(on));
+      set(on);
+    });
+
+    let at;
+    let sweep = 0;
     const move = (to) => {
       at = Math.min(100, Math.max(0, to));
       el.style.setProperty('--at', at + '%');
       edge.setAttribute('aria-valuenow', String(Math.round(at)));
     };
-
-    let sweep = 0;
-    const take = () => cancelAnimationFrame(sweep);
+    // The user's own move, which ends the opening sweep.
+    const take = (to) => {
+      cancelAnimationFrame(sweep);
+      move(to);
+    };
     const follow = (ev) => {
       const box = el.getBoundingClientRect();
-      move(((ev.clientX - box.left) / box.width) * 100);
+      take(((ev.clientX - box.left) / box.width) * 100);
     };
     el.addEventListener('pointerdown', (ev) => {
       if (ev.button !== 0 || foot.contains(ev.target)) return;
       ev.preventDefault();
-      take();
       edge.focus({ preventScroll: true });
       el.setPointerCapture(ev.pointerId);
       follow(ev);
@@ -4405,33 +4391,28 @@
       // An app listening for arrows on the document would act on these too.
       ev.preventDefault();
       ev.stopPropagation();
-      take();
-      move(to);
+      take(to);
     });
 
     document.documentElement.appendChild(el);
-    const width = el.clientWidth;
     // The photographs are of one width; at another they are of some other page.
-    const size = new ResizeObserver(() => {
+    const width = el.clientWidth;
+    const resized = new ResizeObserver(() => {
       if (el.clientWidth !== width) closeCompare();
     });
-    size.observe(el);
-    compare = { el, size, opener };
+    resized.observe(el);
+    compare = { el, resized, opener };
     edge.focus({ preventScroll: true });
 
     // Open on the old page and wipe to the middle, which shows what the edge does.
-    if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      move(50);
-      return;
-    }
-    move(100);
+    const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
     const began = performance.now();
     const frame = (t) => {
-      const p = Math.min(1, Math.max(0, (t - began) / 700));
+      const p = still ? 1 : Math.min(1, Math.max(0, (t - began) / 700));
       move(100 - 50 * (1 - (1 - p) ** 3));
       if (p < 1) sweep = requestAnimationFrame(frame);
     };
-    sweep = requestAnimationFrame(frame);
+    frame(began);
   }
 
   /*
@@ -4443,8 +4424,6 @@
     expecting their files back.
   */
   function undoControl(key, files) {
-    const acts = document.createElement('div');
-    acts.className = NS + '-round-acts';
     const go = document.createElement('button');
     go.type = 'button';
     const keep = document.createElement('button');
@@ -4460,7 +4439,6 @@
       keep.remove();
     };
     idle();
-    acts.append(go, said);
 
     keep.addEventListener('click', () => {
       said.textContent = '';
@@ -4495,7 +4473,7 @@
           : 'Not undone: ' + (done?.reason ?? 'the window did not answer');
       idle();
     });
-    return acts;
+    return [go, said];
   }
 
   const draftRow = (card, taskId) =>
@@ -4627,7 +4605,7 @@
       if (files.length) row.appendChild(fileList(e.key, files));
       card.files = files;
       card.key = e.key;
-      card.compare = Boolean(e.compare);
+      card.compare = e.compare;
       setCard(card, 'ready');
       return true;
     }
@@ -4639,17 +4617,10 @@
       // Offered once the round has finished landing — the check is the last
       // step of that — so an undo never races the reload that shows the change.
       if (card.state !== 'undone' && !card.el.querySelector('.' + NS + '-round-acts')) {
-        const acts = card.files?.length ? undoControl(card.key ?? e.round, card.files) : document.createElement('div');
+        const acts = document.createElement('div');
         acts.className = NS + '-round-acts';
-        if (card.compare) {
-          const compare = document.createElement('button');
-          compare.type = 'button';
-          compare.dataset.act = 'compare-round';
-          compare.innerHTML = COMPARE_ICON + 'Compare';
-          compare.title = 'Slide between the page before this round and after it';
-          compare.addEventListener('click', () => toggleCompare(compare, card.key));
-          acts.prepend(compare);
-        }
+        if (card.compare) acts.append(compareButton(card.key));
+        if (card.files?.length) acts.append(...undoControl(card.key ?? e.round, card.files));
         if (acts.firstChild) card.el.appendChild(acts);
       }
       return true;

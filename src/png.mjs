@@ -62,15 +62,15 @@ export function decodePng(buf, rows = Infinity) {
     const filter = raw[at];
     const line = data.subarray(y * stride, (y + 1) * stride);
     raw.copy(line, 0, at + 1, at + 1 + stride);
-    for (let i = 0; i < stride && filter !== 0; i++) {
+    if (filter > 4) throw new Error(`bad PNG filter ${filter}`);
+    for (let i = 0; filter && i < stride; i++) {
       const a = i >= bpp ? line[i - bpp] : 0;
       const b = prev[i];
       const c = i >= bpp ? prev[i - bpp] : 0;
       if (filter === 1) line[i] = (line[i] + a) & 255;
       else if (filter === 2) line[i] = (line[i] + b) & 255;
       else if (filter === 3) line[i] = (line[i] + ((a + b) >> 1)) & 255;
-      else if (filter === 4) line[i] = (line[i] + paeth(a, b, c)) & 255;
-      else throw new Error(`bad PNG filter ${filter}`);
+      else line[i] = (line[i] + paeth(a, b, c)) & 255;
     }
     prev = line;
   }
