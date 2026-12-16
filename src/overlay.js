@@ -37,7 +37,6 @@
   }
   // The folded rail's width; the page is inset by the same amount.
   const SPINE = '48px';
-  // A page split down the middle: before on one side, after on the other.
   const COMPARE_ICON =
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" ' +
     'stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/>' +
@@ -151,7 +150,7 @@
   // drawn — and reads drawerOpen — long before execution reaches them.
   let scrim = null;
   let drawerOpen = false;
-  // The open before/after, and the line said instead when there can't be one.
+  // The open comparison, and the message shown when there can't be one.
   let compare = null;
   let compareSaid = null;
 
@@ -694,7 +693,6 @@
     }
     .${NS}-round-acts button:hover { color: var(--ayna-text, #f4f2ef); border-color: var(--ayna-muted, rgba(255,255,255,.62)); }
     .${NS}-round-acts button[data-act=undo-confirm] { color: var(--ayna-warn, #e0a458); border-color: currentColor; }
-    /* The way to see the change leads; the way to take it back stays quiet. */
     .${NS}-round-acts button[data-act=compare-round] {
       display: inline-flex; align-items: center; gap: 6px; border-color: transparent;
       background: var(--ayna-accent, #de9446); color: var(--ayna-on-accent, #0a0a0a);
@@ -1145,12 +1143,7 @@
     .${NS}-pin[data-id]::after { content: ''; position: absolute; left: 24px; top: 0; width: 4px; height: 24px; }
     .${NS}-pin[data-id]:hover .${NS}-pin-edit { display: block; }
     .${NS}-pin-edit:hover { background: var(--ayna-accent, #de9446); color: var(--ayna-on-accent, #0a0a0a); }
-    /*
-      Before and after, over the app's own area and nothing of ayna's.
-
-      Above the verdict markers, which belong to the live page, and under the
-      bar and the rail, so the round being compared stays readable beside it.
-    */
+    /* Above the verdict markers, under the bar and the rail. */
     .${NS}-compare {
       position: fixed; z-index: 2147483645; overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none;
       left: var(--ayna-inset-left, 0px); right: 0; top: var(--ayna-inset-top, 0px); bottom: var(--ayna-inset-bottom, 0px);
@@ -1163,14 +1156,7 @@
       position: absolute; top: 0; bottom: 0; left: var(--at); width: 2px; margin-left: -1px;
       background: var(--ayna-accent, #de9446); box-shadow: 0 0 0 1px rgba(0,0,0,.25); outline: none;
     }
-    /*
-      The grip and the two names are one piece, up at the bar's edge.
-
-      The grip used to be a disc halfway down the line, which on most pages is
-      the headline: it covered the words being compared. The whole pane drags,
-      so the grip only has to say so, and it can say it out of the way. Each
-      name is as wide as the other, which keeps the grip on the line.
-    */
+    /* At the top, so it does not cover what is being compared. */
     .${NS}-compare-grip {
       position: absolute; top: 10px; left: 50%; transform: translateX(-50%);
       display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; padding: 3px; border-radius: 999px;
@@ -1563,8 +1549,7 @@
         '</div>' +
       '</div>';
 
-    // The comment pins gave way to the reload. A page that updated without one
-    // still has them, sitting on the verdict each was replaced by.
+    // A page that updated without a reload still has its comment pins.
     for (const pin of state.pins) pin.remove();
     state.pins.length = 0;
 
@@ -4201,13 +4186,7 @@
     return list;
   }
 
-  /*
-    The page before a round, slid over the page after it.
-
-    "Looks right?" was asked about a change whose old version was already gone,
-    so the answer came from memory. Both photographs are of the same spot, so
-    dragging the edge across is the change itself and nothing else.
-  */
+  /* The page before a round, slid over the page after it. */
   function closeCompare() {
     compareSaid?.remove();
     compareSaid = null;
@@ -4231,7 +4210,7 @@
       const shots = await window.__aynaCompare(key);
       if (!shots.ok) throw new Error(shots.reason);
       const [before, after] = await Promise.all([readShot(shots.before), readShot(shots.after)]);
-      // A round sent or landed while this was being taken has moved on from it.
+      // A round was sent or landed meanwhile.
       if (state.phase !== phase) {
         window.__aynaCompareDone();
         return;
@@ -4263,8 +4242,7 @@
     return button;
   }
 
-  // Bytes onto a canvas, not <img src="data:…">: an app whose content policy
-  // leaves data: out of img-src would show nothing.
+  // Not <img src="data:…">, which an app's content policy can block.
   const readShot = (base64) =>
     createImageBitmap(new Blob([Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))], { type: 'image/png' }));
 
@@ -4272,7 +4250,7 @@
   function paintShot(canvas, image, { scale, shift }, { y, by } = { y: image.height, by: 0 }) {
     canvas.width = image.width;
     canvas.height = image.height + by;
-    // One image pixel to one screen pixel, or the text in both pictures goes soft.
+    // One image pixel to one screen pixel, or text goes soft.
     canvas.style.left = shift + 'px';
     canvas.style.width = canvas.width / scale + 'px';
     canvas.style.height = canvas.height / scale + 'px';
@@ -4298,8 +4276,7 @@
     el.setAttribute('data-ayna', '1');
     el.setAttribute('role', 'region');
     el.setAttribute('aria-label', 'Round ' + shots.round + ', before and after');
-    // The old page is on top, clipped at the edge. The names travel with the
-    // edge, each on its own side of it.
+    // The second canvas is the old page, clipped at the edge.
     el.innerHTML =
       '<canvas></canvas><canvas></canvas>' +
       '<div class="' + NS + '-compare-edge" tabindex="0" role="slider" aria-valuemin="0" aria-valuemax="100" ' +
@@ -4329,7 +4306,6 @@
       edge.before(mark);
       return mark;
     });
-    // What only moved, held level across the edge; or both pages exactly as they were.
     const lineUp = (on) => {
       const gap = (side) => (on && align?.side === side ? align : undefined);
       paintShot(after, shots.after, shots, gap('after'));
@@ -4363,7 +4339,7 @@
       el.style.setProperty('--at', at + '%');
       edge.setAttribute('aria-valuenow', String(Math.round(at)));
     };
-    // The user's own move, which ends the opening sweep.
+    // The user's own move ends the opening sweep.
     const take = (to) => {
       cancelAnimationFrame(sweep);
       move(to);
@@ -4382,20 +4358,20 @@
     el.addEventListener('pointermove', (ev) => {
       if (el.hasPointerCapture(ev.pointerId)) follow(ev);
     });
-    // The page is standing where the photographs were taken; it must stay there.
+    // Keep the page where the photographs were taken.
     el.addEventListener('wheel', (ev) => ev.preventDefault(), { passive: false });
     edge.addEventListener('keydown', (ev) => {
       const step = ev.shiftKey ? 10 : 2;
       const to = { ArrowLeft: at - step, ArrowRight: at + step, Home: 0, End: 100 }[ev.key];
       if (to === undefined) return;
-      // An app listening for arrows on the document would act on these too.
+      // Keep the app's own arrow shortcuts out of it.
       ev.preventDefault();
       ev.stopPropagation();
       take(to);
     });
 
     document.documentElement.appendChild(el);
-    // The photographs are of one width; at another they are of some other page.
+    // The photographs only fit the width they were taken at.
     const width = el.clientWidth;
     const resized = new ResizeObserver(() => {
       if (el.clientWidth !== width) closeCompare();
@@ -4404,7 +4380,7 @@
     compare = { el, resized, opener };
     edge.focus({ preventScroll: true });
 
-    // Open on the old page and wipe to the middle, which shows what the edge does.
+    // Open on the old page and wipe to the middle.
     const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
     const began = performance.now();
     const frame = (t) => {

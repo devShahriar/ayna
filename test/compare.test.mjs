@@ -30,13 +30,13 @@ describe('what changed between two pictures', () => {
       assert.equal(moved, dy);
       assert.deepEqual([align.side, align.by], ['before', dy], 'the page as it is now is not touched');
     }
-    // With nothing else changed the spacing is the change, so it is not hidden.
+    // Spacing alone is the change, so it is not hidden.
     const spacing = diffShots(image(head(0), ...under(0)), image(head(0), ...under(16)));
     assert.deepEqual([spacing.regions, spacing.moved, spacing.align], [[], 16, null]);
   });
 
   test('lining up never removes part of the old page', () => {
-    // Three lines of headline became two: the third is in the way of closing the gap.
+    // Three lines became two: the third is in the way of closing the gap.
     const line = (i, v) => ({ x: 16, y: 40 + i * 60, w: 360 - i * 50, h: 40, v });
     const { align } = diffShots(
       image(line(0, 0), line(1, 0), line(2, 0), ...under(-20)),
@@ -55,7 +55,7 @@ describe('comparing a round in the window', { skip: !hasBrowser && 'AYNA_SKIP_BR
     await browser?.close().catch(() => {});
   });
 
-  // A tall page, with a pane that scrolls by itself the way an app shell does.
+  // A tall page with a pane that scrolls by itself.
   const review = async (port, drive) => {
     const { dir, dispose } = await tempDir();
     const site = path.join(dir, 'site');
@@ -125,7 +125,7 @@ describe('comparing a round in the window', { skip: !hasBrowser && 'AYNA_SKIP_BR
       const words = await page.locator('.ayna-ov-compare .ayna-ov-preview-bar span').textContent();
       assert.match(words, /^1 area changed · the rest moved down/);
 
-      // The old page whole, then the new one, below the changed line and above the controls.
+      // Each page whole, below the changed line and above the controls.
       const edge = page.locator('.ayna-ov-compare-edge');
       const box = await page.locator('.ayna-ov-compare').boundingBox();
       const picture = await page.locator('.ayna-ov-compare canvas').first().boundingBox();

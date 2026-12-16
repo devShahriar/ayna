@@ -1,11 +1,4 @@
-/*
-  What a round changed, as pictures.
-
-  The review asks "Looks right?" about a page whose old version is gone by the
-  time the question appears. This is the other half: where the page stood when
-  the round was sent, so it can be photographed from the same spot again, and
-  what differs between the two photographs.
-*/
+/* A round's before and after: photographing the page from one spot, and finding what differs. */
 
 /** Where the page stands: the app's own area, the window's scroll, and any scrolled pane's. */
 export function readPlace(page) {
@@ -14,8 +7,7 @@ export function readPlace(page) {
     const inset = (name) => parseFloat(css.getPropertyValue(name)) || 0;
     const left = inset('--ayna-inset-left');
     const top = inset('--ayna-inset-top');
-    // An app shell scrolls a pane and never the window, whose own scroll would
-    // say "same place" about two different screens.
+    // An app shell scrolls a pane, not the window.
     const panes = [];
     for (const el of document.body.querySelectorAll('*')) {
       if (!el.scrollTop && !el.scrollLeft) continue;
@@ -45,7 +37,7 @@ export function goToPlace(page, place) {
       el.scrollTo({ top, left, behavior: 'instant' });
     };
     scroll(document.scrollingElement, y, x);
-    // Every pane, not just the listed ones: one that was at its top is not listed.
+    // Every pane: one that was at its top is not listed.
     for (const el of document.body.querySelectorAll('*')) scroll(el, spots.get(el)?.top ?? 0, spots.get(el)?.left ?? 0);
     if (moved) await new Promise((r) => setTimeout(r, 250));
   }, place);
@@ -58,8 +50,7 @@ export const sameSize = (a, b) => a.width === b.width && a.density === b.density
 export const samePlace = (a, b) =>
   sameSize(a, b) && Math.abs(a.x - b.x) <= 1 && Math.abs(a.y - b.y) <= 1 && JSON.stringify(a.panes) === JSON.stringify(b.panes);
 
-// Antialiasing and a gradient that slid a few pixels stay under this; a colour
-// somebody would notice does not.
+// Per colour channel: above antialiasing, below a change somebody would notice.
 const TOLERANCE = 24;
 const BLOCK = 8;
 
@@ -68,14 +59,9 @@ const alike = (a, i, b, j) =>
   Math.abs(a[i] - b[j]) <= TOLERANCE && Math.abs(a[i + 1] - b[j + 1]) <= TOLERANCE && Math.abs(a[i + 2] - b[j + 2]) <= TOLERANCE;
 
 /*
-  The regions that differ, in CSS pixels, and how far the rest moved.
-
-  Adding 24px above a section shifts everything under it, and compared pixel for
-  pixel the whole page below "changed": one outline around everything. So the
-  distance the page slid is worked out first, and a block found intact that far
-  away has moved, not changed.
-
-  Takes two decodePng results of the same width; compares down to the shorter.
+  The regions that differ, in CSS pixels, and how far the rest moved. A block
+  found intact further up or down has moved, not changed. Takes two decodePng
+  results of the same width.
 */
 export function diffShots(before, after, scale = 1) {
   const { width } = after;
@@ -86,8 +72,7 @@ export function diffShots(before, after, scale = 1) {
   const right = (x) => Math.min(width, (x + 1) * size);
   const bottom = (y) => Math.min(height, (y + 1) * size);
 
-  // Whether block x,y of the new picture is in the old one, `dy` higher up. A
-  // single stray pixel is noise.
+  // Whether block x,y of the new picture is in the old one, `dy` higher up.
   const matches = (x, y, dy) => {
     if (y * size - dy < 0 || bottom(y) - dy > before.height) return false;
     let off = 0;
@@ -100,10 +85,9 @@ export function diffShots(before, after, scale = 1) {
     }
     return true;
   };
-  // A pixel either way: a slide that is not a whole number of pixels is rounded
-  // separately for each line of text.
+  // A pixel either way, because each line of text rounds a fractional move by itself.
   const movedBy = (x, y, dy) => matches(x, y, dy) || matches(x, y, dy - 1) || matches(x, y, dy + 1);
-  // Blank matches blank anywhere, so only a block with something in it is evidence.
+  // Blank matches blank anywhere, so it is no evidence of a move.
   const hasDetail = (x, y) => {
     const first = (y * size * width + x * size) * after.bpp;
     for (let py = y * size; py < bottom(y); py++) {
@@ -118,12 +102,9 @@ export function diffShots(before, after, scale = 1) {
   for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) if (!matches(x, y, 0)) changed.push([x, y]);
   if (!changed.length) return { regions: [], moved: 0, most: false, align: null };
 
-  /*
-    Believed on how much it finds again, not on how little it leaves over: a big
-    headline that really changed outnumbers the lines it pushed down. Several
-    distances are tried, because evenly spaced rows nearly fit at every multiple
-    of their spacing and only the true one fits exactly.
-  */
+  // Judged by how much is found again, not how little is left: a big headline can
+  // outnumber the lines it pushed down. Several distances are tried, because
+  // evenly spaced rows nearly fit at every multiple of their spacing.
   const detailed = changed.filter(([x, y]) => hasDetail(x, y));
   const [best] = slides(before, after, height, changed[0][1] * size)
     .map((dy) => ({ dy, found: detailed.filter(([x, y]) => movedBy(x, y, dy)).length }))
@@ -166,22 +147,15 @@ export function diffShots(before, after, scale = 1) {
 }
 
 /*
-  Where to open or close a gap so that what only moved is level again.
-
-  A headline 8px taller leaves every button under it 8px out of step across the
-  edge, each looking broken in two though none of them changed. So the old
-  picture is given the difference as blank rows, or has that many taken out,
-  just above the first thing that moved. Only blank is ever taken out: if
-  something is in the way, the new picture is opened up instead.
-
-  Null when no single cut describes the page, such as a sidebar that stayed put
-  beside a column that moved, or when there is no blank row to cut at.
+  Where to open or close a gap so that what only moved is level again. Only blank
+  rows are ever taken out; if something is in the way, the new picture is opened
+  up instead. Null when no single cut works, such as beside a sidebar that stayed.
 */
 function lineUp(before, after, dy, size, tally) {
-  // Inside something that really changed, a few edges match at any distance by chance.
+  // Inside something that changed, a few edges match by chance.
   const went = tally.map((row) => (row.changed > row.moved ? 0 : row.moved));
   const total = tally.reduce((n, row, y) => n + went[y] + row.stayed, 0);
-  // The cut with the least on the wrong side of it; on a tie the lowest, under what changed.
+  // The cut with the least on the wrong side; on a tie, the lowest.
   let wrong = tally.reduce((n, row) => n + row.stayed, 0);
   let least = wrong;
   let row = 0;
@@ -191,7 +165,7 @@ function lineUp(before, after, dy, size, tally) {
   });
   if (row === tally.length || least > Math.max(2, total * 0.03)) return null;
 
-  // A row like the one above it can be repeated or dropped without a seam.
+  // A row like the one above can be repeated or dropped without a seam.
   const repeats = ({ data, width, height, bpp }, y) => {
     if (y < 1 || y >= height) return false;
     let off = 0;
@@ -201,7 +175,7 @@ function lineUp(before, after, dy, size, tally) {
     }
     return off <= 2;
   };
-  // Blocks are coarse, so look up from this one for the space above the line.
+  // Blocks are coarse, so look up from this one for blank space.
   const lowest = row * size;
   let y = lowest;
   while (![0, 1, 2].every((n) => repeats(after, y - n) && repeats(before, y - n - dy))) {
@@ -215,8 +189,7 @@ function lineUp(before, after, dy, size, tally) {
 
 /** The likeliest distances the page slid below `top`, in image pixels, best first. */
 function slides(before, after, height, top) {
-  // Each row as the average green of a few wide bins: enough to tell rows apart,
-  // and cheap enough to try every distance.
+  // Each row as a few averages, cheap enough to try every distance.
   const BINS = 24;
   const profile = ({ data, width, bpp }) => {
     const out = new Float32Array(height * BINS);
@@ -233,7 +206,7 @@ function slides(before, after, height, top) {
     const to = Math.min(height, height + dy) * BINS;
     if (to - from < ((height - top) * BINS) / 4) return Infinity;
     let sum = 0;
-    // Capped, so rows that changed outright do not drown the ones that only moved.
+    // Capped, so changed rows do not drown the ones that only moved.
     for (let i = from; i < to; i++) sum += Math.min(30, Math.abs(now[i] - was[i - dy * BINS]));
     return sum / (to - from);
   };
@@ -243,7 +216,7 @@ function slides(before, after, height, top) {
   const best = [];
   for (const { dy, error } of tried) {
     if (best.length === 8 || error === Infinity) break;
-    // The neighbours of one already kept are the same answer, slightly worse.
+    // Neighbours of one already kept are the same answer.
     if (best.every((d) => Math.abs(d - dy) > 2)) best.push(dy);
   }
   return best;
@@ -255,7 +228,7 @@ function group(blocks) {
   const boxes = [];
   for (const [x, y] of blocks) {
     const box = { x0: x, y0: y, x1: x, y1: y };
-    // A box that grew may now reach ones it did not before, so start over.
+    // A box that grew may reach more of them, so start over.
     for (let i = 0; i < boxes.length; ) {
       const b = boxes[i];
       if (b.x0 > box.x1 + NEAR || box.x0 > b.x1 + NEAR || b.y0 > box.y1 + NEAR || box.y0 > b.y1 + NEAR) {

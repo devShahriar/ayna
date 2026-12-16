@@ -39,7 +39,7 @@ export function pngSize(buf) {
   return { width: ihdr.data.readUInt32BE(0), height: ihdr.data.readUInt32BE(4) };
 }
 
-/** The first `rows` scanlines, unfiltered into one buffer. All of them unless told otherwise. */
+/** The first `rows` scanlines, unfiltered into one buffer. */
 export function decodePng(buf, rows = Infinity) {
   const parts = chunks(buf);
   const ihdr = parts.find((c) => c.type === 'IHDR')?.data;

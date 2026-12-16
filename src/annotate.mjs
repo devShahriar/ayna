@@ -940,22 +940,15 @@ export async function runAnnotate({
     }
   };
 
-  /*
-    Each round's two photographs: the page when it was sent, and once it landed.
-
-    The second is taken when somebody asks to compare, not when the changes
-    land: a page that has just reloaded is still fading things in, and most
-    rounds are judged without asking. The exception is the next Send, which is
-    the last moment the page still shows this round and nothing after it.
-  */
+  // Each round's photographs. "After" is taken when Compare is opened, or by the
+  // next Send, the last moment the page still shows this round alone.
   const roundShots = new Map();
   const latestLanded = () => [...roundShots].findLast(([, shots]) => shots.landed);
   const photograph = async (name) => {
     let place;
     let png;
     let now = await readPlace(page);
-    // Send redraws the bar, and a bar one pixel shorter moves the whole page up:
-    // cropped by where it used to be, every edge on the page read as changed.
+    // Send redraws the bar, which can shift the page mid-capture; take it again if so.
     for (let tries = 0; tries < 3 && JSON.stringify(now) !== JSON.stringify(place); tries += 1) {
       place = now;
       const { x, y, left, top, width, height } = place;
@@ -970,8 +963,7 @@ export async function runAnnotate({
     const last = [...roundShots.values()].at(-1);
     const shots = { before: null, after: null, landed: false };
     roundShots.set(n, shots);
-    // Bounded like the measuring, and a picture that arrives late is dropped: by
-    // then it may be of a page somebody is already editing.
+    // A late picture is dropped: the page may already be being edited.
     const shot = await Promise.race([
       photograph(`round-${n}-before.png`),
       new Promise((r) => setTimeout(() => r(null), 3000)),
@@ -1171,15 +1163,8 @@ export async function runAnnotate({
     return { ok: true, restored: result.restored };
   });
 
-  /*
-    A round, before and after, from the same spot on the page.
-
-    Only the latest round can be photographed now, and only from where it was
-    sent: the page is moved there, and __aynaCompareDone puts it back. An
-    earlier round's page is gone unless the next Send caught it. Every refusal
-    says what would make it work, since the page being elsewhere is the user's
-    to fix.
-  */
+  // Only the latest round can be photographed now, and only from where it was
+  // sent: the page is moved there, and __aynaCompareDone puts it back.
   let compareFrom = null;
   await page.exposeFunction('__aynaCompare', async (key) => {
     const refuse = (reason) => ({ ok: false, reason });
@@ -1206,14 +1191,13 @@ export async function runAnnotate({
     if (!shots.after) return refuse(reason);
 
     const [before, after] = await Promise.all([readFile(file), readFile(shots.after.file)]);
-    // Measured, not devicePixelRatio: under an emulated viewport a capture can be
-    // one pixel to the CSS pixel whatever the page is told its density is.
+    // Measured: under an emulated viewport devicePixelRatio can disagree with the capture.
     const scale = Math.round((pngSize(before).width / place.width) * 100) / 100;
     return {
       ok: true,
       round: n,
       scale,
-      // The crop begins on a whole pixel, which can be a fraction left of the app's edge.
+      // The crop starts on a whole pixel, which can be left of the app's edge.
       shift: Math.floor(place.left * scale) / scale - place.left,
       before: before.toString('base64'),
       after: after.toString('base64'),
