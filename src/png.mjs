@@ -39,7 +39,8 @@ export function pngSize(buf) {
   return { width: ihdr.data.readUInt32BE(0), height: ihdr.data.readUInt32BE(4) };
 }
 
-export function cropPng(buf, rect) {
+/** The first `rows` scanlines, unfiltered into one buffer. */
+export function decodePng(buf, rows = Infinity) {
   const parts = chunks(buf);
   const ihdr = parts.find((c) => c.type === 'IHDR')?.data;
   if (!ihdr) throw new Error('PNG has no header');
@@ -51,38 +52,47 @@ export function cropPng(buf, rect) {
   }
   const bpp = colour === 6 ? 4 : 3;
   const stride = width * bpp;
-
-  const x0 = Math.max(0, Math.floor(rect.x));
-  const y0 = Math.max(0, Math.floor(rect.y));
-  const x1 = Math.min(width, Math.ceil(rect.x + rect.width));
-  const y1 = Math.min(height, Math.ceil(rect.y + rect.height));
-  if (x1 <= x0 || y1 <= y0) throw new Error('crop is empty');
-
   const raw = inflateSync(Buffer.concat(parts.filter((c) => c.type === 'IDAT').map((c) => c.data)));
+
+  const kept = Math.min(height, rows);
+  const data = Buffer.alloc(stride * kept);
   let prev = Buffer.alloc(stride);
-  const rows = [];
-  for (let y = 0; y < y1; y++) {
+  for (let y = 0; y < kept; y++) {
     const at = y * (stride + 1);
     const filter = raw[at];
-    const line = Buffer.from(raw.subarray(at + 1, at + 1 + stride));
-    for (let i = 0; i < stride; i++) {
+    const line = data.subarray(y * stride, (y + 1) * stride);
+    raw.copy(line, 0, at + 1, at + 1 + stride);
+    if (filter > 4) throw new Error(`bad PNG filter ${filter}`);
+    for (let i = 0; filter && i < stride; i++) {
       const a = i >= bpp ? line[i - bpp] : 0;
       const b = prev[i];
       const c = i >= bpp ? prev[i - bpp] : 0;
       if (filter === 1) line[i] = (line[i] + a) & 255;
       else if (filter === 2) line[i] = (line[i] + b) & 255;
       else if (filter === 3) line[i] = (line[i] + ((a + b) >> 1)) & 255;
-      else if (filter === 4) line[i] = (line[i] + paeth(a, b, c)) & 255;
-      else if (filter !== 0) throw new Error(`bad PNG filter ${filter}`);
+      else line[i] = (line[i] + paeth(a, b, c)) & 255;
     }
-    if (y >= y0) rows.push(line.subarray(x0 * bpp, x1 * bpp));
     prev = line;
   }
+  return { ihdr, width, height, bpp, data };
+}
 
+export function cropPng(buf, rect) {
+  const { width, height } = pngSize(buf);
+  const x0 = Math.max(0, Math.floor(rect.x));
+  const y0 = Math.max(0, Math.floor(rect.y));
+  const x1 = Math.min(width, Math.ceil(rect.x + rect.width));
+  const y1 = Math.min(height, Math.ceil(rect.y + rect.height));
+  if (x1 <= x0 || y1 <= y0) throw new Error('crop is empty');
+
+  const { ihdr, bpp, data } = decodePng(buf, y1);
   const w = x1 - x0;
   const h = y1 - y0;
   const body = Buffer.alloc(h * (w * bpp + 1));
-  rows.forEach((row, i) => row.copy(body, i * (w * bpp + 1) + 1));
+  for (let y = 0; y < h; y++) {
+    const from = ((y0 + y) * width + x0) * bpp;
+    data.copy(body, y * (w * bpp + 1) + 1, from, from + w * bpp);
+  }
   const head = Buffer.from(ihdr);
   head.writeUInt32BE(w, 0);
   head.writeUInt32BE(h, 4);

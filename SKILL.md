@@ -138,7 +138,8 @@ the result. `via` says what ended the wait: `marker` if you ran `applied`,
 `file-change` if it saw your edits land, `user` if they pressed **Changes are in**
 because it could not. `files` lists what the round changed — path, status and
 line counts, read from the files themselves — and is what the user sees in the
-round's card.
+round's card. `compare` is true when they can slide the page before the round
+over the page after it, with **Compare** in the window.
 
 `undone` means the user took that round back from the window. The files listed
 are exactly as they were before it, and the notes it carried are `open` again.

@@ -6,7 +6,8 @@ import path from 'node:path';
 
 import { gotoSettled, reloadSettled } from './browser.mjs';
 import { listeners, activeWorkers } from './review-actors.mjs';
-import { cropPng, pngSize } from './png.mjs';
+import { cropPng, decodePng, pngSize } from './png.mjs';
+import { readPlace, goToPlace, sameSize, samePlace, diffShots } from './compare.mjs';
 import { snapshotProject, roundChanges, hunks, undoChanges } from './rounds.mjs';
 import { SKIP_DIRS, isTestPath } from './skipdirs.mjs';
 import { themeTokens } from './theme.mjs';
@@ -939,6 +940,40 @@ export async function runAnnotate({
     }
   };
 
+  // Each round's photographs. "After" is taken when Compare is opened, or by the
+  // next Send, the last moment the page still shows this round alone.
+  const roundShots = new Map();
+  const latestLanded = () => [...roundShots].findLast(([, shots]) => shots.landed);
+  const photograph = async (name) => {
+    let place;
+    let png;
+    let now = await readPlace(page);
+    // Send redraws the bar, which can shift the page mid-capture; take it again if so.
+    for (let tries = 0; tries < 3 && JSON.stringify(now) !== JSON.stringify(place); tries += 1) {
+      place = now;
+      const { x, y, left, top, width, height } = place;
+      ({ png } = await captureRegion(page, { x: x + left, y: y + top, width, height }, 0));
+      now = await readPlace(page);
+    }
+    const file = path.join(outDir, name);
+    await writeFile(file, png);
+    return { file, url: page.url(), place };
+  };
+  const photographBefore = async (n) => {
+    const last = [...roundShots.values()].at(-1);
+    const shots = { before: null, after: null, landed: false };
+    roundShots.set(n, shots);
+    // A late picture is dropped: the page may already be being edited.
+    const shot = await Promise.race([
+      photograph(`round-${n}-before.png`),
+      new Promise((r) => setTimeout(() => r(null), 3000)),
+    ]).catch(() => null);
+    shots.before = shot;
+    if (shot && last?.landed && last.before && samePage(last.before.url, shot.url) && samePlace(last.before.place, shot.place)) {
+      last.after = shot;
+    }
+  };
+
   /*
     True from Send until the round is announced.
 
@@ -973,6 +1008,7 @@ export async function runAnnotate({
       const [before, snapshot] = await Promise.all([
         // The page's two measurements share it, so they go one after the other.
         (async () => {
+          await photographBefore(round);
           appearance = await appearanceOf();
           return Promise.race([countFaults(), new Promise((r) => setTimeout(() => r(null), 3000))]);
         })().catch(() => null),
@@ -1091,6 +1127,7 @@ export async function runAnnotate({
     const result = await undoChanges(projectDir, changes);
     if (!result.ok) return result;
     roundFiles.delete(n);
+    roundShots.delete(n);
 
     // Nothing is left on the page to judge. The overlay switches itself, but
     // the window's own phase must not depend on that call coming back.
@@ -1124,6 +1161,54 @@ export async function runAnnotate({
       }
     }, 1500);
     return { ok: true, restored: result.restored };
+  });
+
+  // Only the latest round can be photographed now, and only from where it was
+  // sent: the page is moved there, and __aynaCompareDone puts it back.
+  let compareFrom = null;
+  await page.exposeFunction('__aynaCompare', async (key) => {
+    const refuse = (reason) => ({ ok: false, reason });
+    const n = roundOf(key);
+    if (n === null) return refuse('That round was in an earlier window');
+    const shots = roundShots.get(n);
+    if (!shots?.landed || !shots.before) return refuse('There is no picture from before this round');
+    const { url, place, file } = shots.before;
+
+    let reason = 'The page was somewhere else when the next round was sent, so this one has no “after”';
+    if (n === [...roundShots.keys()].at(-1) && phase !== 'awaiting-claude') {
+      const here = await readPlace(page);
+      if (!samePage(url, page.url())) {
+        const { pathname, hash } = new URL(url);
+        reason = `This round was sent from ${pathname + hash} — open it to compare`;
+      } else if (!sameSize(here, place)) {
+        reason = `The page was ${Math.round(place.width)}px wide when this round was sent — put the window back to compare`;
+      } else {
+        compareFrom = here;
+        await goToPlace(page, place);
+        shots.after = await photograph(`round-${n}-after.png`);
+      }
+    }
+    if (!shots.after) return refuse(reason);
+
+    const [before, after] = await Promise.all([readFile(file), readFile(shots.after.file)]);
+    // Measured: under an emulated viewport devicePixelRatio can disagree with the capture.
+    const scale = Math.round((pngSize(before).width / place.width) * 100) / 100;
+    return {
+      ok: true,
+      round: n,
+      scale,
+      // The crop starts on a whole pixel, which can be left of the app's edge.
+      shift: Math.floor(place.left * scale) / scale - place.left,
+      before: before.toString('base64'),
+      after: after.toString('base64'),
+      ...diffShots(decodePng(before), decodePng(after), scale),
+    };
+  });
+
+  await page.exposeFunction('__aynaCompareDone', async () => {
+    const back = compareFrom;
+    compareFrom = null;
+    if (back) await goToPlace(page, back).catch(() => {});
   });
 
   // One file's diff from one round, as lines for the panel. See rounds.mjs.
@@ -1459,6 +1544,8 @@ export async function runAnnotate({
     count: comments.length,
     pending: comments.filter((c) => c.status !== 'approved').length,
     resumed,
+    // The round the bar's Compare button opens, when it can be compared.
+    compare: latestLanded()?.[1].before ? roundKey(latestLanded()[0]) : null,
   }));
 
   /*
@@ -1682,6 +1769,8 @@ export async function runAnnotate({
       */
       const changes = roundSnapshot ? await roundChanges(roundSnapshot, roundEdits).catch(() => []) : [];
       roundFiles.set(round, changes);
+      const shots = roundShots.get(round);
+      if (shots) shots.landed = true;
       roundSnapshot = null;
       roundEdits.clear();
       const cssOnly = changes.length > 0 && changes.every((c) => /\.css$/i.test(c.file) && c.status !== 'deleted');
@@ -1695,6 +1784,7 @@ export async function runAnnotate({
         via: reason,
         reloaded: !changedItself && !swapped,
         swapped,
+        compare: Boolean(shots?.before),
         files: changes.map(({ file, status, added, removed }) => ({ file, status, added, removed })),
       });
 
