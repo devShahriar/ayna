@@ -511,6 +511,13 @@ CSS-in-JS with generated class names. The selector, crop and styles still arrive
 `--frame`. Anything ayna itself cannot enter is reported as `found: false`, never
 as clean.
 
+**Rollback preserves excluded files and directories.** `ayna restore` and automatic
+`ayna loop` rollback leave `.git`, `.ayna` and `node_modules` untouched at every
+depth, even if you created or changed them after the snapshot. Ordinary files
+beside them still roll back. If a snapshot file would replace a directory that
+contains excluded data, restore stops before changing anything. Move that
+directory outside the restore target and retry.
+
 **Rejecting a change does not undo it.** It marks the task for another attempt and
 leaves the edit in your files. To roll back a whole round, run `ayna snapshot --root <dir>`
 before editing, then `ayna restore` in the same project and session. Restore uses
