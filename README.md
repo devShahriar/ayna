@@ -531,8 +531,13 @@ directory outside the restore target and retry.
 
 **Rejecting a change does not undo it.** It marks the task for another attempt and
 leaves the edit in your files. To roll back a whole round, run `ayna snapshot --root <dir>`
-before editing, then `ayna restore` in the same project and session. Restore uses
-the original directory even if the config changes. An explicit `--root` must match.
+before editing, then `ayna restore` in the same project and session. If a new
+snapshot fails, the last complete snapshot remains available. After an interruption,
+the next snapshot or restore recovers the last complete version. If another command
+is using the same backup, wait for it to finish and retry.
+
+Restore uses the original directory even if the config changes. An explicit
+`--root` must match.
 If the directory was replaced or an older backup has no recorded destination,
 restore stops and tells you where to recover the files manually.
 
