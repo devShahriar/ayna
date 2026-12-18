@@ -9,7 +9,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { writeFile, readFile, mkdir, readdir, rename } from 'node:fs/promises';
+import { writeFile, readFile, mkdir, readdir, rename, unlink } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -107,6 +107,33 @@ describe('cli: configuration', () => {
 });
 
 describe('cli: snapshot and restore', () => {
+  test('project-root snapshots stay independent across named and shared sessions', async (t) => {
+    const { dir, dispose } = await tempDir();
+    t.after(dispose);
+    const index = path.join(dir, 'index.html');
+    const css = path.join(dir, 'styles.css');
+    const added = path.join(dir, 'added.js');
+    await writeFile(path.join(dir, 'ayna.config.json'), JSON.stringify({ target: { root: '.' } }));
+    await writeFile(css, 'original');
+    for (const session of ['alpha', 'beta', '']) {
+      await writeFile(index, session || 'shared');
+      const saved = await ayna(dir, ['snapshot', '--root', '.'], { AYNA_SESSION: session });
+      assert.equal(saved.code, 0, saved.stdout + saved.stderr);
+      assert.match(saved.stdout, /snapshotted \./);
+    }
+    for (const session of ['alpha', '', 'beta', 'alpha']) {
+      await writeFile(index, 'edited');
+      await unlink(css);
+      await writeFile(added, 'new');
+      const restored = await ayna(dir, ['restore'], { AYNA_SESSION: session });
+      assert.equal(restored.code, 0, restored.stdout + restored.stderr);
+      assert.match(restored.stdout, /restored \./);
+      assert.equal(await readFile(index, 'utf8'), session || 'shared');
+      assert.equal(await readFile(css, 'utf8'), 'original');
+      assert.ok(!existsSync(added));
+    }
+  });
+
   test('a failed replacement keeps the last complete snapshot for each session', async (t) => {
     const { dir, dispose } = await tempDir();
     t.after(dispose);

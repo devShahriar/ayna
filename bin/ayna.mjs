@@ -1863,11 +1863,11 @@ async function main() {
           throw new Error('no target for snapshot — pass --root <dir> or run `ayna init`');
         }
         await saveSessionSnapshot(options, cfg.targetDir);
-        ok(`snapshotted ${path.relative(PROJECT, cfg.targetDir)} — restore with \`ayna restore\``);
+        ok(`snapshotted ${path.relative(PROJECT, cfg.targetDir) || '.'} — restore with \`ayna restore\``);
       } else {
         // A later config (or the plugin's bundled demo) cannot choose the destination.
         const root = await restoreSessionSnapshot(options, values.root);
-        ok(`restored ${path.relative(PROJECT, root)}`);
+        ok(`restored ${path.relative(PROJECT, root) || '.'}`);
       }
       return;
     }
