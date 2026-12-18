@@ -107,6 +107,69 @@ describe('cli: configuration', () => {
 });
 
 describe('cli: snapshot and restore', () => {
+  test('a failed replacement keeps the last complete snapshot for each session', async (t) => {
+    const { dir, dispose } = await tempDir();
+    t.after(dispose);
+    const ui = path.join(dir, 'ui');
+    const file = path.join(ui, 'value');
+    await mkdir(ui);
+    await writeFile(path.join(ui, 'sibling'), 'keep');
+    const run = (session, command, root = 'ui', env = {}) =>
+      ayna(dir, [command, '--root', root], { AYNA_SESSION: session, ...env });
+    for (const session of ['alpha', 'beta']) {
+      await writeFile(file, session);
+      assert.equal((await run(session, 'snapshot')).code, 0);
+    }
+    const record = path.join(dir, '.ayna', 'session', 'snapshots', 'alpha.json');
+    const before = await readFile(record, 'utf8');
+    await writeFile(file, 'edited');
+    assert.equal((await run('alpha', 'snapshot', 'missing')).code, 1);
+
+    // Inject the failure in the CLI child only, after writing one real file.
+    await writeFile(path.join(dir, 'fail.mjs'), `
+      import { promises as fs } from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      import { join } from 'node:path';
+      fs.cp = async (from, to) => {
+        await fs.mkdir(to, { recursive: true });
+        await fs.copyFile(join(from, 'value'), join(to, 'value'));
+        throw new Error('interrupted copy');
+      };
+      syncBuiltinESMExports();
+    `);
+    const failed = await run('alpha', 'snapshot', 'ui', { NODE_OPTIONS: '--import=./fail.mjs' });
+    assert.equal(failed.code, 1);
+    assert.match(failed.stdout + failed.stderr, /interrupted copy/);
+
+    assert.equal(await readFile(record, 'utf8'), before);
+
+    // Stop between publishing the new tree and its record. The next process
+    // must still be able to restore the previous pair.
+    await writeFile(path.join(dir, 'exit.mjs'), `
+      import { promises as fs } from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      import { basename } from 'node:path';
+      const rename = fs.rename;
+      fs.rename = async (from, to) => {
+        await rename(from, to);
+        if (basename(to) === 'alpha') process.exit(86);
+      };
+      syncBuiltinESMExports();
+    `);
+    const interrupted = await run('alpha', 'snapshot', 'ui', { NODE_OPTIONS: '--import=./exit.mjs' });
+    assert.equal(interrupted.code, 86);
+    assert.equal(await readFile(file, 'utf8'), 'edited');
+    for (const session of ['alpha', 'beta']) {
+      assert.equal((await run(session, 'restore')).code, 0);
+      assert.equal(await readFile(file, 'utf8'), session);
+      assert.equal(await readFile(path.join(ui, 'sibling'), 'utf8'), 'keep');
+    }
+    assert.equal((await run('alpha', 'snapshot')).code, 0);
+    await writeFile(file, 'later');
+    assert.equal((await run('alpha', 'restore')).code, 0);
+    assert.equal(await readFile(file, 'utf8'), 'beta');
+  });
+
   test('round-trips edits through the CLI', async () => {
     const { dir, dispose } = await tempDir();
     try {

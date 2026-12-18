@@ -1,4 +1,6 @@
-import { cp, lstat, mkdir, readdir, readFile, realpath, rm, rmdir, stat, unlink, writeFile } from 'node:fs/promises';
+import {
+  cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, rmdir, stat, unlink, writeFile,
+} from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 
@@ -17,9 +19,7 @@ function copyTree(from, to) {
  * not assume the project is a git repo.
  */
 export async function snapshot(targetDir, destDir) {
-  await mkdir(path.dirname(destDir), { recursive: true });
-  await rm(destDir, { recursive: true, force: true });
-  await copyTree(targetDir, destDir);
+  await replaceSnapshot(targetDir, destDir);
   return destDir;
 }
 
@@ -35,19 +35,126 @@ async function matchesDirectory(dir, id) {
   return (await directoryId(dir).catch(() => null)) === id;
 }
 
-export async function saveSessionSnapshot({ backup, project, session }, targetDir) {
-  const root = await realpath(targetDir);
-  const targetId = await directoryId(root);
-  // Keep the record outside the copied files. A failed copy must never inherit
-  // the previous snapshot's destination.
-  const record = `${backup}.json`;
-  await rm(record, { force: true });
-  await snapshot(root, backup);
-  const backupId = await directoryId(backup);
-  await writeFile(record, JSON.stringify({ project, session, root, targetId, backupId }));
+function ownerAlive(pid) {
+  try {
+    process.kill(Number(pid), 0);
+    return true;
+  } catch (err) {
+    return err.code !== 'ESRCH';
+  }
 }
 
-export async function restoreSessionSnapshot({ backup, project, session }, requestedRoot) {
+// Publish a nonempty directory so rename can never displace another owner.
+// After a crash, contenders must rename that exact owner's directory to claim
+// its work. Only one can succeed, even if the next operation has already begun.
+async function claim(backup) {
+  const pending = backup + '.pending';
+  const candidate = await mkdtemp(pending + '-');
+  const owner = process.pid + '-' + candidate.slice(-6);
+  const work = path.join(pending, owner);
+  try {
+    await mkdir(path.join(candidate, owner));
+    await rename(candidate, pending);
+    return work;
+  } catch (err) {
+    await rm(candidate, { recursive: true, force: true });
+    if (!['ENOTEMPTY', 'EEXIST', 'EPERM'].includes(err.code)) throw err;
+  }
+
+  const busy = new Error(`snapshot busy at ${backup} — retry when the other operation finishes`);
+  if (!(await lstat(pending)).isDirectory()) throw busy;
+  const entries = await readdir(pending);
+  const match = /^(\d+|retry)-[a-zA-Z0-9]{6}$/.exec(entries[0]);
+  if (entries.length !== 1 || !match) throw busy;
+  const previous = path.join(pending, entries[0]);
+  if (!(await lstat(previous)).isDirectory()) throw busy;
+  if (match[1] !== 'retry' && ownerAlive(match[1])) throw busy;
+  await rename(previous, work);
+  return work;
+}
+
+// The record rename commits a session snapshot. Until then, the old record
+// still points to the directory parked in previous. Direct loop snapshots
+// have no record, so installing the tree itself commits the replacement.
+async function recover(backup, work) {
+  const previous = path.join(work, 'previous');
+  const next = path.join(work, 'next');
+  const record = path.join(work, 'next.json');
+  if (await lstatIfPresent(record)) {
+    if (!(await lstatIfPresent(next)) && await lstatIfPresent(backup)) {
+      const { backupId } = JSON.parse(await readFile(record, 'utf8'));
+      if (!(await matchesDirectory(backup, backupId))) throw new Error('snapshot directory changed');
+      await rename(backup, next);
+    }
+    await unlink(record);
+  }
+  if (await lstatIfPresent(previous) && !(await lstatIfPresent(backup))) {
+    await rename(previous, backup);
+  }
+}
+
+async function withSnapshot(backup, action) {
+  backup = path.resolve(backup);
+  await mkdir(path.dirname(backup), { recursive: true });
+  const work = await claim(backup);
+  const pending = path.dirname(work);
+  const retry = path.join(pending, 'retry-' + work.slice(-6));
+  try {
+    await recover(backup, work);
+    await rm(path.join(work, 'next'), { recursive: true, force: true });
+    await rm(path.join(work, 'previous'), { recursive: true, force: true });
+    return await action(work);
+  } finally {
+    try {
+      await recover(backup, work);
+    } catch (err) {
+      await rename(work, retry);
+      throw new Error(`cannot recover snapshot at ${retry}: ${err.message}`, { cause: err });
+    }
+    // Cleanup must not turn a committed save into a reported failure.
+    try {
+      await rm(work, { recursive: true, force: true });
+    } catch (err) {
+      await rename(work, retry);
+      process.emitWarning(`snapshot cleanup at ${retry}: ${err.message}`);
+    }
+    // Another owner can replace the empty directory before this rmdir.
+    await rmdir(pending).catch(err => {
+      if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(err.code)) process.emitWarning(err);
+    });
+  }
+}
+
+async function replaceSnapshot(targetDir, backup, origin) {
+  backup = path.resolve(backup);
+  const root = await realpath(targetDir);
+  const targetId = await directoryId(root);
+  await withSnapshot(backup, async work => {
+    const next = path.join(work, 'next');
+    const record = path.join(work, 'next.json');
+    await copyTree(root, next);
+    const backupId = await directoryId(next);
+    if (origin) {
+      const data = JSON.stringify({ ...origin, root, targetId, backupId });
+      await writeFile(record, data);
+      if (await readFile(record, 'utf8') !== data) throw new Error('incomplete snapshot record');
+    }
+    if (!(await matchesDirectory(root, targetId))) throw new Error('snapshot target changed during copy');
+    if (await lstatIfPresent(backup)) await rename(backup, path.join(work, 'previous'));
+    await rename(next, backup);
+    if (origin) await rename(record, backup + '.json');
+  });
+}
+
+export async function saveSessionSnapshot({ backup, project, session }, targetDir) {
+  await replaceSnapshot(targetDir, backup, { project, session });
+}
+
+export async function restoreSessionSnapshot(options, requestedRoot) {
+  return withSnapshot(options.backup, () => restoreSession(options, requestedRoot));
+}
+
+async function restoreSession({ backup, project, session }, requestedRoot) {
   if (!existsSync(backup)) {
     throw new Error('no snapshot for this session — check AYNA_SESSION or run `ayna snapshot` first');
   }
@@ -73,7 +180,7 @@ export async function restoreSessionSnapshot({ backup, project, session }, reque
     throw new Error(`the snapshot target has moved or changed — ${recovery}`);
   }
   // Preserve the directory identity so another restore can still verify it.
-  await restore(backup, root);
+  await restoreTree(backup, root);
   return root;
 }
 
@@ -119,6 +226,10 @@ async function planCleanup(dir, backup, removals) {
 
 /** Put the snapshot back without replacing the target directory or excluded entries. */
 export async function restore(snapshotDir, targetDir) {
+  return withSnapshot(snapshotDir, () => restoreTree(snapshotDir, targetDir));
+}
+
+async function restoreTree(snapshotDir, targetDir) {
   if (!(await lstat(snapshotDir)).isDirectory()) {
     throw new Error(`not a snapshot directory: ${snapshotDir}`);
   }
@@ -139,6 +250,10 @@ export async function restore(snapshotDir, targetDir) {
 
 /** Files that changed between the snapshot and the live target, for the report. */
 export async function changedFiles(snapshotDir, targetDir) {
+  return withSnapshot(snapshotDir, () => compareTrees(snapshotDir, targetDir));
+}
+
+async function compareTrees(snapshotDir, targetDir) {
   const walk = async (dir, base = '') => {
     const out = [];
     for (const entry of await readdir(dir, { withFileTypes: true }).catch(() => [])) {

@@ -69,6 +69,18 @@ describe('config', () => {
 });
 
 describe('snapshot / restore', () => {
+  test('a failed snapshot keeps the previous iteration available for rollback', async (t) => {
+    const { dir, dispose } = await tempDir();
+    t.after(dispose);
+    const target = await fixtureSite(path.join(dir, 'ui'));
+    const snap = await snapshot(target, path.join(dir, 'snap'));
+    await writeFile(path.join(target, 'styles.css'), 'edited');
+    await assert.rejects(snapshot(path.join(dir, 'missing'), snap), { code: 'ENOENT' });
+    assert.deepEqual((await changedFiles(snap, target)).map(change => change.file), ['styles.css']);
+    await restore(snap, target);
+    assert.match(await readFile(path.join(target, 'styles.css'), 'utf8'), /system-ui/);
+  });
+
   test('restore undoes edits, additions and deletions', async () => {
     const { dir, dispose } = await tempDir();
     try {
