@@ -10,7 +10,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 
 import { serveStatic } from '../src/server.mjs';
-import { runFlow, summarizeFlow } from '../src/flow.mjs';
+import { runFlow, summarizeFlow, showsText } from '../src/flow.mjs';
 import { loadFlows, runSuite, compareWithBaseline } from '../src/qa.mjs';
 import { tempDir, hasBrowser, launchBrowser } from './helpers.mjs';
 
@@ -459,5 +459,28 @@ describe('hitting a sign-in wall', { skip: !hasBrowser && 'AYNA_SKIP_BROWSER set
     } finally {
       await dispose();
     }
+  });
+});
+
+describe('absent matches words, not fragments', () => {
+  test('a word that merely contains the needle is not a sighting', () => {
+    // Measured: an absent "NaN" failed a status page because it said "maintenance".
+    assert.equal(showsText('Scheduled maintenance window', 'NaN'), false);
+    assert.equal(showsText('undefinedness is a word', 'undefined'), false);
+  });
+  test('the needle on its own is still caught, in any case', () => {
+    assert.equal(showsText('Total: NaN', 'NaN'), true);
+    assert.equal(showsText('value is undefined.', 'undefined'), true);
+    assert.equal(showsText('UNSUPPORTED component', 'Unsupported'), true);
+    assert.equal(showsText('No data', 'no data'), true);
+  });
+  test('punctuation in the needle is literal, and edges without word characters still match', () => {
+    assert.equal(showsText('see a.b here', 'a.b'), true);
+    assert.equal(showsText('axb', 'a.b'), false);
+    assert.equal(showsText('(error) in panel', '(error)'), true);
+    assert.equal(showsText('ok 50%', '50%'), true);
+  });
+  test('an empty needle is never a sighting', () => {
+    assert.equal(showsText('anything', ''), false);
   });
 });

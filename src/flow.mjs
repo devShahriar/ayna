@@ -176,7 +176,7 @@ export async function perform(page, step, baseUrl) {
       const gone = step.absent ?? step.missing;
       if (gone != null) {
         await page.waitForTimeout(step.settle ?? 400);
-        const seen = await page.evaluate(SEES, String(gone));
+        const seen = showsText(await page.evaluate(() => document.body?.innerText || ''), gone);
         if (seen) throw new Error(`expected "${gone}" to be absent — the page is showing it`);
         return `absent "${gone}"`;
       }
@@ -254,7 +254,32 @@ const SEES = (t) => {
   return rendered.includes(needle) || written.includes(needle);
 };
 
-export async function runFlow({ browser, context: providedContext, baseUrl, flow, outDir, viewport }) {
+/**
+ * Does `text` show `needle`, for an `absent` check?
+ *
+ * Presence can afford to be generous; absence cannot. Matched the way SEES
+ * matches presence — case-insensitive substrings of everything in the DOM — an
+ * absent "NaN" failed on any page that said "maintenance", and an absent
+ * "undefined" on any page whose inline scripts mentioned it. A flow that fails
+ * on words it was never about teaches people to delete the check.
+ *
+ * So for absence: only what is rendered, and whole words where the needle
+ * starts or ends with a word character. Case is still ignored, as it is for
+ * presence, so "unsupported" in a lowercase label is still caught.
+ */
+export function showsText(text, needle) {
+  const n = String(needle);
+  if (!n) return false;
+  const esc = n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const head = /^\w/.test(n) ? '(?<![\\p{L}\\p{N}_])' : '';
+  const tail = /\w$/.test(n) ? '(?![\\p{L}\\p{N}_])' : '';
+  return new RegExp(`${head}${esc}${tail}`, 'iu').test(String(text ?? ''));
+}
+
+// Widest a flow can declare and still be "a phone or a tablet" for watching.
+const DESKTOP_MIN = 1024;
+
+export async function runFlow({ browser, context: providedContext, baseUrl, flow, outDir, viewport, paceMs = 0 }) {
   await mkdir(outDir, { recursive: true });
 
   const ownsContext = !providedContext;
@@ -267,7 +292,17 @@ export async function runFlow({ browser, context: providedContext, baseUrl, flow
   // A flow that names its own size (a phone flow) is run at that size, not the
   // config's first viewport. Headless by default since #34, so this resizes a
   // page nobody is watching rather than shrinking it inside a visible window.
-  if (flow.viewport) await page.setViewportSize(flow.viewport);
+  //
+  // WATCHED, A DESKTOP FLOW FILLS THE WINDOW. A headed run opens maximised
+  // with the page following the window (viewport null), and pinning it back to
+  // the flow's 1440x900 left the page in a box with dead space around it, and
+  // rendered at 1x on a 2x screen — so the one run made for watching was the
+  // hardest to watch. A narrow flow (a phone) is still pinned: there the size
+  // is the point of the test. Headless is untouched, so screenshots stay the
+  // same size from run to run.
+  const watched = page.viewportSize() === null;
+  const pin = flow.viewport && !(watched && flow.viewport.width >= DESKTOP_MIN);
+  if (pin) await page.setViewportSize(flow.viewport);
 
   const consoleErrors = [];
   const pageErrors = [];
@@ -332,6 +367,11 @@ export async function runFlow({ browser, context: providedContext, baseUrl, flow
     }
     const file = path.join(outDir, `step-${String(n).padStart(2, '0')}.png`);
     await page.screenshot({ path: file }).catch(() => {});
+    // --pace: time for a person watching to see what the step did. Steps settle
+    // in tens of milliseconds, faster than most apps animate, so an unpaced
+    // headed run shows animations being interrupted rather than the app.
+    // After the screenshot, so it never changes what is measured or shot.
+    if (paceMs > 0) await page.waitForTimeout(paceMs);
 
     results.push({
       n,
@@ -367,6 +407,8 @@ export async function runFlow({ browser, context: providedContext, baseUrl, flow
     name: flow.name ?? 'flow',
     start,
     ranAt: outDir,
+    // "window" when the page followed a watched window rather than a set size.
+    viewport: pin ? flow.viewport : watched ? 'window' : (page.viewportSize?.() ?? viewport ?? null),
     completed: !failed,
     failedAt: failed,
     steps: results,

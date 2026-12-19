@@ -115,6 +115,7 @@ ${bold('OPTIONS')}
       --selector <sel>   What it applies to (propose)
       --headed           Show the Chrome window (default: headless)
       --keep-open        Leave the window open at the end so you can look (implies --headed)
+      --pace <ms>        flow: pause after each step so a person can follow it (headed runs)
       --watch-ms <n>     After the shot, keep collecting errors for n ms (animated pages)
       --fresh-profile    Start annotate logged out (default: reuse the profile)
       --port <n>         Port to serve on (serve; default: config target.port)
@@ -145,6 +146,7 @@ const ARG_SPEC = {
     model: { type: 'string', short: 'm' },
     headless: { type: 'boolean' },
     headed: { type: 'boolean' },
+    pace: { type: 'string' },
     // Leave the Chrome window open when the run ends, so a person can look at
     // what it left behind. A headless run has nothing to leave open, so this
     // implies --headed rather than silently doing nothing.
@@ -1568,6 +1570,7 @@ async function main() {
         flow,
         outDir,
         viewport: cfg.viewports[0],
+        paceMs: Math.max(0, Math.min(10_000, Number(values.pace) || 0)),
       });
 
       if (values['keep-open']) {
