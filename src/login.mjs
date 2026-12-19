@@ -1,4 +1,5 @@
 import { openPersistentContext } from './browser.mjs';
+import { looksLikeSignIn as signInShown } from './signin.mjs';
 
 /**
  * Hand the user a window and wait for them to get through the sign-in.
@@ -18,11 +19,8 @@ export async function waitForLogin({ profileDir, url, viewport, timeoutMs = 5 * 
 
   const looksLikeSignIn = () =>
     page
-      .evaluate(() => {
-        const byField = !!document.querySelector('input[type=password]');
-        const byPath = /(^|\/)(sign-?in|log-?in|auth|sso|oauth)(\/|$)/i.test(location.pathname);
-        return { signIn: byField || byPath, url: location.href };
-      })
+      .evaluate(signInShown)
+      .then((signIn) => ({ signIn, url: page.url() }))
       .catch(() => null);
 
   try {

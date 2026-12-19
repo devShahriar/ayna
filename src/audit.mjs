@@ -1,6 +1,7 @@
 import { gotoSettled, settle } from './browser.mjs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { looksLikeSignIn } from './signin.mjs';
 
 /**
  * Find layout faults the page can prove, rather than ones someone thinks they see.
@@ -224,7 +225,7 @@ export const CHECKS = `(() => {
     number that was invented.
   */
   /*
-    Built from strings, for the same reason AUTH_PATH above is.
+    Built from strings, not regex literals.
 
     This whole script lives in a template literal, which eats a backslash before
     it ever reaches the browser. Written as regex literals these matched nothing,
@@ -307,11 +308,7 @@ export const CHECKS = `(() => {
     Say so instead, so the caller can get past it rather than acting on the wrong
     page.
   */
-  // Built from a string, not a literal: this whole script lives in a template
-  // literal, which eats the backslash in an escaped slash and leaves a regex that
-  // terminates early.
-  const AUTH_PATH = new RegExp('(^|/)(sign-?in|log-?in|auth|sso|oauth)(/|$)', 'i');
-  const signIn = !!document.querySelector('input[type=password]') || AUTH_PATH.test(location.pathname);
+  const signIn = (${looksLikeSignIn})();
 
   return {
     viewport: { width: vw, height: vh },
