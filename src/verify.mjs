@@ -1,4 +1,4 @@
-import { gotoSettled, settle } from './browser.mjs';
+import { gotoSettled, measuringContext, settle } from './browser.mjs';
 import { CHECKS } from './audit.mjs';
 
 /**
@@ -70,10 +70,7 @@ function resolveTaskUrl(taskUrl, fallbackUrl) {
 export async function verifyTasks({ browser, context, url, tasks, viewport }) {
   const ctx =
     context ??
-    (await browser.newContext({
-      viewport: viewport ?? { width: 1440, height: 900 },
-      deviceScaleFactor: 1,
-    }));
+    (await measuringContext(browser, viewport ?? { width: 1440, height: 900 }));
   const page = ctx.pages()[0] ?? (await ctx.newPage());
 
   const verdicts = [];

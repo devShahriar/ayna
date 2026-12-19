@@ -1,4 +1,4 @@
-import { gotoSettled, settle } from './browser.mjs';
+import { gotoSettled, measuringContext, settle } from './browser.mjs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
@@ -497,7 +497,7 @@ export async function auditPage({ browser, context, url, viewports, outDir, step
   for (const vp of viewports) {
     const ctx =
       context ??
-      (await browser.newContext({ viewport: { width: vp.width, height: vp.height }, deviceScaleFactor: 1 }));
+      (await measuringContext(browser, { width: vp.width, height: vp.height }));
     /*
       Do not touch the size of a window someone handed us.
 

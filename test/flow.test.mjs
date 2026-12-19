@@ -51,6 +51,17 @@ describe('flow', { skip: !hasBrowser && 'AYNA_SKIP_BROWSER set' }, () => {
     await browser?.close().catch(() => {});
   });
 
+  test('a hidden run still measures and photographs at density 1', async () => {
+    const { measuringContext, screenDensity } = await import('../src/browser.mjs');
+    const { pngSize } = await import('../src/png.mjs');
+    assert.equal(await screenDensity(true), 1);
+    const context = await measuringContext(browser, { width: 800, height: 600 });
+    const page = await context.newPage();
+    assert.equal(await page.evaluate(() => devicePixelRatio), 1);
+    assert.deepEqual(pngSize(await page.screenshot()), { width: 800, height: 600 });
+    await context.close();
+  });
+
   test('runs the steps in order and records what each one did', async () => {
     const { dir, dispose } = await tempDir();
     try {
