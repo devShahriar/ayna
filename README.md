@@ -499,6 +499,8 @@ or pass `--out-dir`.
 - **A transport failure is not a UI regression.** A server that died is reported
   as unreachable, never as a page that got worse.
 - **Screenshots go in your project**, not the plugin directory.
+- **Nothing ayna keeps is committed.** `.ayna/` holds screenshots, tasks and your
+  signed-in browser profile, and ignores itself with a `.gitignore` of its own.
 
 ---
 

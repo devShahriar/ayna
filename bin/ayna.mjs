@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { parseArgs } from 'node:util';
 import { readdir, mkdir, access, readFile, writeFile, rm, stat, link } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync, rmSync, rmdirSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -270,6 +270,7 @@ async function main() {
 
   // Artifacts always land in the project being worked on.
   cfg.runsDir = path.join(PROJECT, '.ayna', 'runs');
+  await keepOutOfGit(path.join(PROJECT, '.ayna'));
   if (values.root) cfg.targetDir = path.resolve(PROJECT, values.root);
   /*
     Which pages to capture.
@@ -1999,6 +2000,40 @@ async function main() {
       fail(`unknown command: ${command}`);
       console.log(HELP);
       process.exitCode = 1;
+  }
+}
+
+/*
+  Ignore everything ayna keeps, from the first run.
+
+  .ayna/ holds screenshots and a signed-in browser profile, and nothing told
+  the project to ignore it. Left unignored it can be committed, and a dev
+  server that watches what git tracks (Tailwind's scanner under Vite) reloads
+  every page each time the browser writes to its profile. A .gitignore of its
+  own covers both without touching the project's. Never overwritten, so a
+  project can still choose to keep part of the folder.
+
+  It has to be there before the command writes anything, so the folder is made
+  now, and taken away again if the command turns out to keep nothing: a refused
+  command leaves no .ayna behind.
+*/
+async function keepOutOfGit(dir) {
+  const ignore = path.join(dir, '.gitignore');
+  try {
+    const made = await mkdir(dir, { recursive: true });
+    await writeFile(ignore, '*\n', { flag: 'wx' });
+    if (!made) return;
+    process.once('exit', () => {
+      try {
+        if (readdirSync(dir).join() !== '.gitignore') return;
+        rmSync(ignore);
+        rmdirSync(dir);
+      } catch {
+        // Something else is writing there now; leave it.
+      }
+    });
+  } catch {
+    // Already there, or not writable; the command says so itself if it matters.
   }
 }
 
