@@ -236,8 +236,8 @@ export async function openBrowser({ headless = false, browser = chromeChannel() 
 */
 const visible = new WeakSet();
 let macDensity;
-export function screenDensity(headless) {
-  if (headless || process.platform !== 'darwin') return Promise.resolve(1);
+export async function screenDensity(headless) {
+  if (headless || process.platform !== 'darwin') return 1;
   macDensity ??= promisify(execFile)(
     'osascript',
     ['-l', 'JavaScript', '-e', 'ObjC.import("AppKit"); $.NSScreen.mainScreen.backingScaleFactor'],
@@ -250,7 +250,10 @@ export function screenDensity(headless) {
 
 /** A context for measuring: the size asked for, at the density of the screen it is drawn on. */
 export async function measuringContext(browser, viewport) {
-  return browser.newContext({ viewport, deviceScaleFactor: await screenDensity(!visible.has(browser)) });
+  return browser.newContext({
+    viewport: viewport ?? { width: 1440, height: 900 },
+    deviceScaleFactor: await screenDensity(!visible.has(browser)),
+  });
 }
 
 function explainBackgroundQuit(browser) {

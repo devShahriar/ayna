@@ -260,7 +260,7 @@ export async function runFlow({ browser, context: providedContext, baseUrl, flow
   const ownsContext = !providedContext;
   const context =
     providedContext ??
-    (await measuringContext(browser, viewport ?? { width: 1440, height: 900 }));
+    (await measuringContext(browser, viewport));
 
   await context.addInitScript(PROBE);
   const page = context.pages()[0] ?? (await context.newPage());

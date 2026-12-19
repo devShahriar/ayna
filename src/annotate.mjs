@@ -4,7 +4,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 
-import { gotoSettled, reloadSettled } from './browser.mjs';
+import { gotoSettled, measuringContext, reloadSettled } from './browser.mjs';
 import { listeners, activeWorkers } from './review-actors.mjs';
 import { cropPng, decodePng, pngSize } from './png.mjs';
 import { readPlace, goToPlace, sameSize, samePlace, diffShots } from './compare.mjs';
@@ -505,11 +505,7 @@ export async function runAnnotate({
 
   const ownsContext = !providedContext;
   const context =
-    providedContext ??
-    (await browser.newContext({
-      viewport: viewport ?? { width: 1440, height: 900 },
-      deviceScaleFactor: 1,
-    }));
+    providedContext ?? (await measuringContext(browser, viewport));
   // A persistent context opens with a page already; reuse it rather than stacking.
   const page = context.pages()[0] ?? (await context.newPage());
   await page.addInitScript(holdTheFrame);

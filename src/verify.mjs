@@ -70,7 +70,7 @@ function resolveTaskUrl(taskUrl, fallbackUrl) {
 export async function verifyTasks({ browser, context, url, tasks, viewport }) {
   const ctx =
     context ??
-    (await measuringContext(browser, viewport ?? { width: 1440, height: 900 }));
+    (await measuringContext(browser, viewport));
   const page = ctx.pages()[0] ?? (await ctx.newPage());
 
   const verdicts = [];
