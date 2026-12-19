@@ -308,6 +308,7 @@ export const CHECKS = `(() => {
     Say so instead, so the caller can get past it rather than acting on the wrong
     page.
   */
+  // Interpolated as source, so its regex literal arrives with its backslashes.
   const signIn = (${looksLikeSignIn})();
 
   return {

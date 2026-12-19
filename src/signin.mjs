@@ -6,6 +6,9 @@
   A sign-in form has one, on show, and not for choosing a new password. A URL
   that says so counts too.
 
+  An "email input + submit button" rule was tempting, but it matches the
+  newsletter signup in half the footers you would want to review.
+
   Runs in the page, so it uses nothing from outside itself. overlay.js keeps a
   copy, held to this one by a test.
 */

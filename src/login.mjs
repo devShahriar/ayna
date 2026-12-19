@@ -1,5 +1,5 @@
 import { openPersistentContext } from './browser.mjs';
-import { looksLikeSignIn as signInShown } from './signin.mjs';
+import { looksLikeSignIn } from './signin.mjs';
 
 /**
  * Hand the user a window and wait for them to get through the sign-in.
@@ -17,9 +17,9 @@ export async function waitForLogin({ profileDir, url, viewport, timeoutMs = 5 * 
   const context = await openPersistentContext({ profileDir, headless: false, viewport, browser });
   const page = context.pages()[0] ?? (await context.newPage());
 
-  const looksLikeSignIn = () =>
+  const signInState = () =>
     page
-      .evaluate(signInShown)
+      .evaluate(looksLikeSignIn)
       .then((signIn) => ({ signIn, url: page.url() }))
       .catch(() => null);
 
@@ -33,7 +33,7 @@ export async function waitForLogin({ profileDir, url, viewport, timeoutMs = 5 * 
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => {});
     await page.waitForTimeout(1200);
 
-    const first = await looksLikeSignIn();
+    const first = await signInState();
     if (requestedIsLogin && first && !first.signIn) {
       // Requested an explicit login route, but redirected away because of a valid session
       onState?.({ state: 'already-signed-in', url: first.url });
@@ -52,13 +52,13 @@ export async function waitForLogin({ profileDir, url, viewport, timeoutMs = 5 * 
         }
         return { signedIn: false, closed: true };
       }
-      const now = await looksLikeSignIn();
+      const now = await signInState();
       if (now?.signIn) {
         sawSignIn = true;
       }
       if (sawSignIn && now && !now.signIn) {
         await page.waitForTimeout(1500); // let a redirect settle before believing it
-        const settled = await looksLikeSignIn();
+        const settled = await signInState();
         if (settled && !settled.signIn) {
           onState?.({ state: 'signed-in', url: settled.url });
           return { signedIn: true, url: settled.url };

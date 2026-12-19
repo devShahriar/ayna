@@ -1833,9 +1833,7 @@
 
   /*
     A page you have to get past before there is anything to review. A copy of
-    src/signin.mjs, which says why; a test keeps the two the same. An "email
-    input + submit button" rule was tempting but matches the newsletter signup in
-    half the footers you would want to review.
+    src/signin.mjs, which says why; a test keeps the two the same.
   */
   function looksLikeSignIn() {
     const signsIn = (box) =>
