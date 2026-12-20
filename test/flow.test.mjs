@@ -10,6 +10,8 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 
 import { serveStatic } from '../src/server.mjs';
+import { measuringContext } from '../src/browser.mjs';
+import { pngSize } from '../src/png.mjs';
 import { runFlow, summarizeFlow } from '../src/flow.mjs';
 import { loadFlows, runSuite, compareWithBaseline } from '../src/qa.mjs';
 import { tempDir, hasBrowser, launchBrowser } from './helpers.mjs';
@@ -49,6 +51,14 @@ describe('flow', { skip: !hasBrowser && 'AYNA_SKIP_BROWSER set' }, () => {
   });
   afterEach(async () => {
     await browser?.close().catch(() => {});
+  });
+
+  test('a hidden run still measures and photographs at density 1', async () => {
+    const context = await measuringContext(browser, { width: 800, height: 600 });
+    const page = await context.newPage();
+    assert.equal(await page.evaluate(() => devicePixelRatio), 1);
+    assert.deepEqual(pngSize(await page.screenshot()), { width: 800, height: 600 });
+    await context.close();
   });
 
   test('runs the steps in order and records what each one did', async () => {

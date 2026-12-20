@@ -1,4 +1,4 @@
-import { settle } from './browser.mjs';
+import { measuringContext, settle } from './browser.mjs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
@@ -260,7 +260,7 @@ export async function runFlow({ browser, context: providedContext, baseUrl, flow
   const ownsContext = !providedContext;
   const context =
     providedContext ??
-    (await browser.newContext({ viewport: viewport ?? { width: 1440, height: 900 }, deviceScaleFactor: 1 }));
+    (await measuringContext(browser, viewport));
 
   await context.addInitScript(PROBE);
   const page = context.pages()[0] ?? (await context.newPage());

@@ -1,5 +1,7 @@
 import { chromium } from 'playwright-core';
 import { mkdir } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 
@@ -215,7 +217,43 @@ export async function openBrowser({ headless = false, browser = chromeChannel() 
     throw launchFailed(err, resolved);
   }
   if (headless && process.platform === 'darwin') explainBackgroundQuit(launched);
+  if (!headless) visible.add(launched);
   return launched;
+}
+
+/*
+  The density to draw a fixed-size page at.
+
+  Measuring pages pin their viewport, and Playwright pins it at density 1. A
+  hidden browser draws at 1 anyway. A visible window on a Retina screen does
+  not, and for the length of every screenshot Chrome draws the page at half size
+  in the window's top-left corner: about three times a second through
+  `flow --headed`, one screenshot per step. Drawing at the screen's own density
+  keeps the page the size it was asked for, and still.
+
+  macOS is asked for the density of the screen in use. Anywhere else, or if it
+  cannot say, 1, as before.
+*/
+const visible = new WeakSet();
+let macDensity;
+export async function screenDensity(headless) {
+  if (headless || process.platform !== 'darwin') return 1;
+  macDensity ??= promisify(execFile)(
+    'osascript',
+    ['-l', 'JavaScript', '-e', 'ObjC.import("AppKit"); $.NSScreen.mainScreen.backingScaleFactor'],
+    { timeout: 3000 },
+  )
+    .then(({ stdout }) => Number(stdout) || 1)
+    .catch(() => 1);
+  return macDensity;
+}
+
+/** A context for measuring: the size asked for, at the density of the screen it is drawn on. */
+export async function measuringContext(browser, viewport) {
+  return browser.newContext({
+    viewport: viewport ?? { width: 1440, height: 900 },
+    deviceScaleFactor: await screenDensity(!visible.has(browser)),
+  });
 }
 
 function explainBackgroundQuit(browser) {
@@ -511,8 +549,8 @@ export async function openPersistentContext({
       viewport: follows ? null : size,
       // Playwright refuses deviceScaleFactor alongside a null viewport, and a null
       // viewport is the whole point of a window the user can resize — so it only
-      // applies to the fixed-size headless case.
-      ...(follows ? {} : { deviceScaleFactor: 1 }),
+      // applies to a fixed size. See screenDensity for why it is not always 1.
+      ...(follows ? {} : { deviceScaleFactor: await screenDensity(headless) }),
       args,
       chromiumSandbox,
     });
