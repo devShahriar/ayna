@@ -452,6 +452,24 @@ describe('hitting a sign-in wall', { skip: !hasBrowser && 'AYNA_SKIP_BROWSER set
     }
   });
 
+  test('only a sign-in form counts as a sign-in wall, not every password box', async () => {
+    const { looksLikeSignIn } = await import('../src/signin.mjs');
+    const page = await browser.newPage();
+    const pages = {
+      'email and password': [true, '<form><input type="email"><input type="password"><button>Log in</button></form>'],
+      'confirm your password': [true, '<form><input type="password"><button>Confirm</button></form>'],
+      'change password': [false, '<form><input type="email"></form><form><input type="password">' +
+        '<input type="password" autocomplete="new-password"><input type="password" autocomplete="new-password"></form>'],
+      'new password only': [false, '<form><input type="password" autocomplete="new-password"></form>'],
+      'hidden delete-account dialog': [false, '<h1>Profile</h1><dialog><form><input type="password"></form></dialog>'],
+    };
+    for (const [name, [wall, html]] of Object.entries(pages)) {
+      await page.setContent(html);
+      assert.equal(await page.evaluate(looksLikeSignIn), wall, name);
+    }
+    await page.close();
+  });
+
   test('an audit that could not run never reports itself as clean', async () => {
     const { dir, dispose } = await tempDir();
     try {

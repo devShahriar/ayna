@@ -494,3 +494,10 @@ describe('portable source scan (used where grep is unavailable, e.g. Windows)', 
     }
   });
 });
+
+test('the overlay checks for a sign-in page the same way as everything else', async () => {
+  const { looksLikeSignIn } = await import('../src/signin.mjs');
+  const overlay = await readFile(new URL('../src/overlay.js', import.meta.url), 'utf8');
+  const flat = (s) => s.replace(/\s+/g, ' ').trim();
+  assert.ok(flat(overlay).includes(flat(looksLikeSignIn.toString())), 'overlay.js has drifted from src/signin.mjs');
+});

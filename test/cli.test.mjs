@@ -451,6 +451,26 @@ describe('cli: concurrency and housekeeping', () => {
     }
   });
 
+  test('what ayna keeps is ignored by git from the first run, without overwriting a choice already made', async () => {
+    const { dir, dispose } = await tempDir();
+    try {
+      await exec('git', ['init', '-q'], { cwd: dir });
+      await ayna(dir, ['brains']);
+      assert.equal(existsSync(path.join(dir, '.ayna')), false, 'a command that keeps nothing leaves no folder');
+      assert.equal((await ayna(dir, ['tasks'])).code, 0);
+      await writeFile(path.join(dir, '.ayna', 'profile'), 'a signed-in session');
+      const { stdout } = await exec('git', ['status', '--porcelain', '--untracked-files=all'], { cwd: dir });
+      assert.equal(stdout, '', 'nothing of ayna shows up as untracked');
+
+      const own = path.join(dir, '.ayna', '.gitignore');
+      await writeFile(own, 'profile\n');
+      await ayna(dir, ['tasks']);
+      assert.equal(await readFile(own, 'utf8'), 'profile\n');
+    } finally {
+      await dispose();
+    }
+  });
+
   test('clean drops old runs but never tasks or the login profile', async () => {
     const { dir, dispose } = await tempDir();
     try {

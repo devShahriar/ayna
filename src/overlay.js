@@ -1832,17 +1832,16 @@
   }
 
   /*
-    A page you have to get past before there is anything to review.
-
-    Deliberately narrow: a password field, or a URL that says so. An
-    "email input + submit button" rule was tempting but matches the newsletter
-    signup in the footer of half the landing pages you would want to review, and
-    starting those in browse mode would be worse than the problem it solves.
-    Email-only gates still work — form fields and submit controls are operable in
-    comment mode regardless.
+    A page you have to get past before there is anything to review. A copy of
+    src/signin.mjs, which says why; a test keeps the two the same.
   */
   function looksLikeSignIn() {
-    if (document.querySelector('input[type=password]')) return true;
+    const signsIn = (box) =>
+      box.getClientRects().length > 0 &&
+      getComputedStyle(box).visibility !== 'hidden' &&
+      box.autocomplete !== 'new-password' &&
+      (box.form ?? document).querySelectorAll('input[type=password]').length === 1;
+    if ([...document.querySelectorAll('input[type=password]')].some(signsIn)) return true;
     return /(^|\/)(sign-?in|log-?in|auth|sso|oauth)(\/|$)/i.test(location.pathname);
   }
 
