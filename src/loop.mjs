@@ -45,14 +45,15 @@ export async function runLoop(cfg, { iterations, model, headless, open, brain } 
   const target = await startTarget(cfg);
   info(`serving: ${target.url}`);
 
-  const browser = await openBrowser({ headless: headless_, browser: cfg.browser?.executablePath ?? cfg.browser?.channel ?? undefined });
-  info(`browser: ${headless_ ? 'headless' : 'headed — watch it work'}`);
-
   const iterationsLog = [];
   let totalCost = 0;
   let stopReason = `completed ${maxIterations} iteration(s)`;
+  let browser;
 
   try {
+    browser = await openBrowser({ headless: headless_, browser: cfg.browser?.executablePath ?? cfg.browser?.channel ?? undefined });
+    info(`browser: ${headless_ ? 'headless' : 'headed — watch it work'}`);
+
     for (let i = 1; i <= maxIterations; i++) {
       const started = Date.now();
       const iterDir = path.join(runDir, `iter-${String(i).padStart(2, '0')}`);
@@ -260,7 +261,7 @@ export async function runLoop(cfg, { iterations, model, headless, open, brain } 
       }
     }
   } finally {
-    await browser.close().catch(() => {});
+    await browser?.close().catch(() => {});
     await target.close().catch(() => {});
   }
 

@@ -8,6 +8,7 @@
 */
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 
 import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -74,6 +75,58 @@ describe('the standalone loop uses the chosen brain', () => {
   test('the loop accepts the configured Antigravity executable', () => {
     const cfg = { brains: { antigravity: { cmd: '/example/agy' } } };
     assert.equal(loopBrain(cfg, 'antigravity').cmd, '/example/agy');
+  });
+
+  test('closes the target when browser startup fails', async (t) => {
+    const { dir, dispose } = await tempDir();
+    t.after(dispose);
+    const loopUrl = new URL('../src/loop.mjs', import.meta.url).href;
+    const source = `
+      import path from 'node:path';
+      import { runLoop } from ${JSON.stringify(loopUrl)};
+      const root = process.env.AYNA_TEST_ROOT;
+      const cfg = {
+        rootDir: root,
+        targetDir: root,
+        runsDir: path.join(root, 'runs'),
+        target: { name: 'test', root: '.', url: null, startCommand: null, port: 0 },
+        loop: { iterations: 0, model: null, headless: true },
+        browser: { channel: 'not-a-browser', executablePath: null },
+        brains: { claude: { cmd: process.execPath } },
+      };
+      try {
+        await runLoop(cfg, { iterations: 0 });
+      } catch (error) {
+        console.log('RUN_LOOP_ERROR:' + error.message);
+      }
+    `;
+    const child = spawn(process.execPath, ['--input-type=module', '-e', source], {
+      env: { ...process.env, AYNA_TEST_ROOT: dir },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    t.after(() => child.kill());
+
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (data) => { stdout += data; });
+    child.stderr.on('data', (data) => { stderr += data; });
+    const result = await new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => {
+        child.kill();
+        reject(new Error('runLoop left its target server running after browser startup failed'));
+      }, 5000);
+      child.once('error', (error) => {
+        clearTimeout(timeout);
+        reject(error);
+      });
+      child.once('close', (code, signal) => {
+        clearTimeout(timeout);
+        resolve({ code, signal });
+      });
+    });
+
+    assert.equal(result.code, 0, stderr);
+    assert.match(stdout, /RUN_LOOP_ERROR:.*not a browser ayna knows/);
   });
 });
 
