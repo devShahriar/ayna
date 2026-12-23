@@ -125,14 +125,40 @@ async function withSnapshot(backup, action) {
   }
 }
 
+async function stageSnapshot(targetDir, root, next) {
+  const work = path.dirname(next);
+  const relative = path.relative(root, await realpath(work));
+  const requested = path.relative(targetDir, work);
+  const outside = (rel) => rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel);
+  if (outside(relative) && outside(requested)) return copyTree(root, next);
+
+  // Restore preserves .ayna. Refuse other descendants, including paths that
+  // reach .ayna through a link that restore would remove.
+  if (
+    !relative.startsWith('.ayna' + path.sep) ||
+    (relative !== requested && relative !== path.relative(root, work))
+  ) {
+    throw new Error(`unsafe snapshot destination inside ${root}`);
+  }
+
+  // cp rejects a destination inside its source before it filters children.
+  // Skip excluded roots ourselves, even when there is nothing left to copy.
+  await mkdir(next);
+  for (const name of await readdir(root)) {
+    if (IGNORED_NAMES.has(name)) continue;
+    await copyTree(path.join(root, name), path.join(next, name));
+  }
+}
+
 async function replaceSnapshot(targetDir, backup, origin) {
   backup = path.resolve(backup);
   const root = await realpath(targetDir);
   const targetId = await directoryId(root);
+  if (await matchesDirectory(backup, targetId)) throw new Error('cannot replace the source with its snapshot');
   await withSnapshot(backup, async work => {
     const next = path.join(work, 'next');
     const record = path.join(work, 'next.json');
-    await copyTree(root, next);
+    await stageSnapshot(targetDir, root, next);
     const backupId = await directoryId(next);
     if (origin) {
       const data = JSON.stringify({ ...origin, root, targetId, backupId });

@@ -1,6 +1,6 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFile, readFile, mkdir, lstat, symlink, unlink } from 'node:fs/promises';
+import { writeFile, readFile, mkdir, lstat, symlink, unlink, readdir } from 'node:fs/promises';
 import path from 'node:path';
 
 import { loadConfig, DEFAULT_CONFIG } from '../src/config.mjs';
@@ -139,6 +139,58 @@ describe('snapshot / restore', () => {
     } finally {
       await dispose();
     }
+  });
+
+  test('a loop snapshot inside the project survives comparison and repeated rollback', async (t) => {
+    const { dir, dispose } = await tempDir();
+    t.after(dispose);
+    const iter = path.join(dir, '.ayna', 'runs', 'test', 'iter-01');
+    const snap = path.join(iter, 'snapshot');
+    const index = path.join(dir, 'index.html');
+    const deleted = path.join(dir, 'deleted');
+    const added = path.join(dir, 'added');
+    await mkdir(iter, { recursive: true });
+    await writeFile(path.join(iter, 'report'), 'keep');
+    await writeFile(index, 'original');
+    await writeFile(deleted, 'saved');
+    assert.equal(await snapshot(dir, snap), snap);
+    assert.deepEqual((await readdir(snap)).sort(), ['deleted', 'index.html']);
+    for (let i = 0; i < 2; i++) {
+      await writeFile(index, 'edited');
+      await unlink(deleted);
+      await writeFile(added, 'new');
+      const changes = await changedFiles(snap, dir);
+      assert.deepEqual(changes.map((change) => [change.file, change.kind]).sort(), [
+        ['added', 'added'], ['deleted', 'deleted'], ['index.html', 'modified'],
+      ]);
+      await restore(snap, dir);
+      assert.equal(await readFile(index, 'utf8'), 'original');
+      assert.equal(await readFile(deleted, 'utf8'), 'saved');
+      await assert.rejects(lstat(added), { code: 'ENOENT' });
+      assert.equal(await readFile(path.join(iter, 'report'), 'utf8'), 'keep');
+    }
+  });
+
+  test('a project with only excluded entries has a usable empty snapshot', async (t) => {
+    const { dir, dispose } = await tempDir();
+    t.after(dispose);
+    await writeFile(path.join(dir, '.git'), 'gitdir: ../worktree');
+    await mkdir(path.join(dir, 'node_modules'));
+    const snap = await snapshot(dir, path.join(dir, '.ayna', 'snapshot'));
+    assert.deepEqual(await readdir(snap), []);
+    await writeFile(path.join(dir, 'added'), 'remove');
+    await restore(snap, dir);
+    assert.deepEqual((await readdir(dir)).sort(), ['.ayna', '.git', 'node_modules']);
+  });
+
+  test('a backup inside a lookalike .ayna-copy folder is refused', async (t) => {
+    const { dir, dispose } = await tempDir();
+    t.after(dispose);
+    const snap = path.join(dir, '.ayna-copy', 'snapshot');
+    await mkdir(snap, { recursive: true });
+    await writeFile(path.join(snap, 'value'), 'previous');
+    await assert.rejects(snapshot(dir, snap), /subdirectory of self|inside/i);
+    assert.equal(await readFile(path.join(snap, 'value'), 'utf8'), 'previous');
   });
 
   test('a project root keeps the latest excluded state at every depth across restores', async (t) => {

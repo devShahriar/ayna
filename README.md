@@ -531,6 +531,11 @@ beside them still roll back. If a snapshot file would replace a directory that
 contains excluded data, restore stops before changing anything. Move that
 directory outside the restore target and retry.
 
+**If your UI is at the project root**, run `ayna snapshot --root .` before editing.
+A later `ayna restore` rolls back ordinary files across the whole project, including
+dotfiles, and removes files added since the snapshot. The exclusions above still
+apply. Use a narrower root if you only want to roll back one directory.
+
 **Rejecting a change does not undo it.** It marks the task for another attempt and
 leaves the edit in your files. To roll back a whole round, run `ayna snapshot --root <dir>`
 before editing, then `ayna restore` in the same project and session. If a new
