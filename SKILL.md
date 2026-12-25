@@ -543,9 +543,8 @@ A measured fault that no longer reproduces closes itself — somebody fixed it, 
 nobody needs to read it. Anything asked for in words is only flagged. Run this
 before a batch of work so you are not fixing what is already fixed.
 
-`ayna work` does the same thing unattended: it claims each task so you and it
-never collide, and reports `still-broken` rather than `applied` when a fix did not
-take.
+`ayna work` runs these checks unattended and reports `still-broken` when
+the fault still reproduces after an edit.
 
 ## Checking one part of a page, yourself
 
@@ -592,14 +591,16 @@ and `--out-dir` puts the files somewhere writable.
 node "${CLAUDE_PLUGIN_ROOT:-${PUKU_CLI_PLUGIN_ROOT:-$HOME/.claude/skills/ayna}}/bin/ayna.mjs" work
 ```
 
-Takes tasks off the store one at a time, claims each so you and it never do the
-same one, checks whether the fault still reproduces before spending anything, and
-reports `still-broken` rather than `applied` when a fix did not take. `--brain`
-picks the tool: `claude -p` by default, anything named under `brains` in the
+Claims one open or rejected task at a time, checks whether the fault still
+reproduces before spending anything, and reports `still-broken` when a fix did
+not take. `--brain` picks the tool: `claude -p` by default, anything named under `brains` in the
 config otherwise.
 
-It never touches a `proposed` task. That status means found by a tool and not yet
-permitted.
+It never touches a `proposed` task. Workers renew their leases through checks
+and edits. After a crash, the next worker can recover the task after expiry
+without `watchd`. Manual work and older in-progress tasks with no recorded
+worker attempt stay put. Check for surviving processes and partial edits
+before reopening any of those tasks.
 
 ## Keeping the bookkeeping honest
 
@@ -761,7 +762,7 @@ edit their project off your own judgement without a yes.
 | `A events --since 0` | everything that happened, and what is still owed — survives every process |
 | `A events --follow` | the same as a stream, for a monitor |
 | `A tasks` | every task and where it stands |
-| `A task <id> --status <s>` | move one; `in_progress` claims it, nothing else may |
+| `A task <id> --status <s>` | move one manually. Workers skip manual `in_progress` tasks |
 | `A propose --comment "…"` | put a change in front of the user before making it |
 | `A verify` | ask each open task whether it still applies; closes what is already fixed |
 | `A work --brain claude` | do the queue unattended; claims each task first |

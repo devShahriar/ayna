@@ -1,8 +1,6 @@
 import { spawn } from 'node:child_process';
-import path from 'node:path';
 
-import { openStore } from './tasks.mjs';
-import { appendEvent } from './db.mjs';
+import { LEASE_MS, openStore } from './tasks.mjs';
 
 /**
  * Do the work, without needing a particular agent to be watching.
@@ -39,8 +37,9 @@ import { appendEvent } from './db.mjs';
 export { resolveBrain as brainFor } from './brains.mjs';
 
 /** Run the brain on one prompt. Its stdout is the record of what it did. */
-export function runBrain(brain, prompt, { cwd, timeoutMs = 15 * 60 * 1000 } = {}) {
+export function runBrain(brain, prompt, { cwd, signal, timeoutMs = 15 * 60 * 1000 } = {}) {
   return new Promise((resolve) => {
+    if (signal?.aborted) return resolve({ ok: false, error: 'cancelled' });
     const child = spawn(brain.cmd, [...(brain.args ?? []), prompt], {
       cwd,
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -48,7 +47,7 @@ export function runBrain(brain, prompt, { cwd, timeoutMs = 15 * 60 * 1000 } = {}
       detached: true,
     });
 
-    let settled = false;
+    let failure;
     let out = '';
     let err = '';
     let killTimer = null;
@@ -61,33 +60,40 @@ export function runBrain(brain, prompt, { cwd, timeoutMs = 15 * 60 * 1000 } = {}
       }
     };
 
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      killGroup('SIGTERM');
+    // Keep the claim until the child closes. Returning at SIGTERM would
+    // allow a retry while the old process is still editing.
+    function stop(reason) {
+      if (failure) return;
+      failure = reason;
+      killGroup();
       killTimer = setTimeout(() => {
         killGroup('SIGKILL');
+        killTimer = setTimeout(() => {
+          child.stdout.destroy();
+          child.stderr.destroy();
+          child.unref();
+          finish({ ok: false, error: reason + ': shutdown unconfirmed', uncertain: true });
+        }, 3000);
       }, 3000);
-      killTimer.unref?.();
-      resolve({ ok: false, error: `${brain.name} timed out`, out, err });
-    }, timeoutMs);
+    }
+    const abort = () => stop('cancelled');
+    const timer = setTimeout(() => stop(`${brain.name} timed out`), timeoutMs);
+    signal?.addEventListener('abort', abort, { once: true });
+
+    function finish(result) {
+      clearTimeout(timer);
+      clearTimeout(killTimer);
+      signal?.removeEventListener('abort', abort);
+      resolve({ ...result, out: out.trim(), err: err.trim() });
+    }
 
     child.stdout.on('data', (d) => (out += d));
     child.stderr.on('data', (d) => (err += d));
     child.on('error', (e) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      if (killTimer) clearTimeout(killTimer);
-      // A missing brain is a setup problem, not a failed task.
-      resolve({ ok: false, error: e.code === 'ENOENT' ? `${brain.cmd} is not installed` : e.message, out, err });
+      finish({ ok: false, error: e.code === 'ENOENT' ? `${brain.cmd} is not installed` : e.message });
     });
     child.on('close', (code) => {
-      clearTimeout(timer);
-      if (killTimer) clearTimeout(killTimer);
-      if (settled) return;
-      settled = true;
-      resolve({ ok: code === 0, code, out: out.trim(), err: err.trim() });
+      finish(failure ? { ok: false, error: failure } : { ok: code === 0, code });
     });
   });
 }
@@ -149,80 +155,103 @@ export async function work({
   */
   const tried = new Set();
 
-  while (done.length < limit && !signal?.aborted) {
-    /*
-      Only what is actually waiting for someone.
-
-      "Pending" was the first filter and it loops forever: `applied` is pending —
-      it means done but not yet approved — so the worker finished a task,
-      released it, found it pending again and did it a second time, and a third.
-      Waiting for work and waiting for a verdict are different states, and only
-      the first belongs to a worker.
-    */
-    const open = (await store.list()).filter(
-      (t) => (t.status === 'open' || t.status === 'rejected') && !t.claimedBy && !tried.has(t.id),
-    );
-    if (!open.length) break;
-
-    const task = open[0];
-    tried.add(task.id);
-    const claimed = await store.claim(task.id, owner, { tool: brain.name });
-    if (!claimed) {
-      // Somebody else got there first. That is the mechanism working.
-      onEvent({ event: 'skipped', taskId: task.id, why: 'claimed by someone else' });
-      continue;
+  try {
+    while (done.length < limit && !signal?.aborted) {
+      const lease = store.claimNext(owner, brain.name, tried);
+      if (!lease) break;
+      tried.add(lease.task.id);
+      const result = await workOne(lease, { projectDir, owner, brain, verify, onEvent, signal });
+      if (!result) break;
+      done.push(result);
     }
+    return { worked: done.length, tasks: done };
+  } finally {
+    store.db.close();
+  }
+}
 
+async function workOne(lease, { projectDir, owner, brain, verify, onEvent, signal }) {
+  const { id } = lease.task;
+  const lost = new AbortController();
+  const stop = signal ? AbortSignal.any([signal, lost.signal]) : lost.signal;
+  const stopped = Promise.withResolvers();
+  const interrupt = () => stopped.resolve([]);
+  stop.addEventListener('abort', interrupt, { once: true });
+  const check = (task) => Promise.race([verify([task]), stopped.promise]);
+  let started = false;
+  let renewalError;
+  const timer = setInterval(() => {
+    if (lost.signal.aborted) return;
     try {
-      if (verify) {
-        const [verdict] = await verify([claimed]);
-        if (verdict?.verdict === 'gone') {
-          await store.update(task.id, { status: 'obsolete', verdict }, verdict.why);
-          onEvent({ event: 'task', taskId: task.id, status: 'obsolete', why: verdict.why });
-          done.push({ id: task.id, outcome: 'already-fixed' });
-          continue;
-        }
-      }
-
-      await store.update(task.id, { status: 'in_progress' }, `${owner} picked it up`, { by: brain.name });
-      onEvent({ event: 'working', taskId: task.id, by: owner, comment: claimed.comment });
-
-      const result = await runBrain(brain, promptFor(claimed, { url: claimed.url }), { cwd: projectDir });
-
-      if (!result.ok) {
-        // Back to the pile, with the reason, rather than stuck as in_progress.
-        await store.update(task.id, { status: 'open' }, `${brain.name}: ${result.error ?? 'failed'}`);
-        onEvent({ event: 'failed', taskId: task.id, why: result.error ?? `exit ${result.code}` });
-        done.push({ id: task.id, outcome: 'failed', why: result.error });
-        continue;
-      }
-
-      let outcome = 'applied';
-      let note = result.out.split('\n').slice(-4).join(' ').slice(0, 300);
-
-      if (verify) {
-        const [after] = await verify([await store.get(task.id)]);
-        if (after?.verdict === 'reproduces') {
-          // The claim is that it is fixed; the page says otherwise. Say so.
-          outcome = 'still-broken';
-          note = `${brain.name} finished but the fault still reproduces`;
-        }
-      }
-
-      await store.update(task.id, { status: 'applied' }, note, { by: brain.name });
-      onEvent({ event: 'applied', taskId: task.id, by: owner, outcome, note });
-      done.push({ id: task.id, outcome, note });
-    } finally {
-      await store.release(task.id).catch(() => {});
-      if (store.db) {
-        try {
-          appendEvent(store.db, { event: 'released', taskId: task.id, by: owner });
-        } catch {
-          // The task is released either way; the log line is a nicety.
-        }
-      }
+      if (!lease.renew()) lost.abort();
+    } catch (err) {
+      renewalError = err;
+      lost.abort();
     }
+  }, LEASE_MS / 3);
+
+  function skipped() {
+    if (renewalError) throw renewalError;
+    onEvent({ event: 'failed', taskId: id, why: 'lease lost' });
   }
 
-  return { worked: done.length, tasks: done };
+  function cancel() {
+    if (lost.signal.aborted || !lease.finish(started ? 'open' : null, 'Worker cancelled')) return skipped();
+    onEvent({ event: 'failed', taskId: id, why: 'cancelled' });
+    return { id, outcome: 'failed', why: 'cancelled' };
+  }
+
+  try {
+    if (stop.aborted) return cancel();
+    if (verify) {
+      const [verdict] = await check(lease.task);
+      if (stop.aborted) return cancel();
+      if (verdict?.verdict === 'gone') {
+        if (!lease.finish('obsolete', verdict.why, verdict)) return skipped();
+        onEvent({ event: 'task', taskId: id, status: 'obsolete', why: verdict.why });
+        return { id, outcome: 'already-fixed' };
+      }
+    }
+
+    started = lease.start();
+    if (!started) return skipped();
+    onEvent({ event: 'working', taskId: id, by: owner, comment: lease.task.comment });
+    if (stop.aborted) return cancel();
+    const task = lease.current();
+    if (!task) return skipped();
+    const result = await runBrain(brain, promptFor(task, { url: task.url }), { cwd: projectDir, signal: stop });
+    if (result.uncertain) {
+      lost.abort();
+      throw new Error(result.error);
+    }
+    if (stop.aborted) return cancel();
+    if (!result.ok) {
+      const why = result.error ?? `exit ${result.code}`;
+      if (!lease.finish('open', `${brain.name}: ${why}`)) return skipped();
+      onEvent({ event: 'failed', taskId: id, why });
+      return { id, outcome: 'failed', why };
+    }
+
+    let outcome = 'applied';
+    let note = result.out.split('\n').slice(-4).join(' ').slice(0, 300);
+    if (verify) {
+      const current = lease.current();
+      if (!current) return skipped();
+      const [after] = await check(current);
+      if (stop.aborted) return cancel();
+      if (after?.verdict === 'reproduces') {
+        outcome = 'still-broken';
+        note = `${brain.name} finished but the fault still reproduces`;
+      }
+    }
+    if (!lease.finish('applied', note)) return skipped();
+    onEvent({ event: 'applied', taskId: id, by: owner, outcome, note });
+    return { id, outcome, note };
+  } catch (err) {
+    if (!lost.signal.aborted) lease.finish(started ? 'open' : null, 'Worker interrupted, check for partial edits');
+    throw err;
+  } finally {
+    clearInterval(timer);
+    stop.removeEventListener('abort', interrupt);
+  }
 }

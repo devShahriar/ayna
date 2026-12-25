@@ -262,11 +262,20 @@ that no longer reproduces closes itself with the evidence. Anything asked for in
 words is only ever flagged for your word — restyling a logo is not the same as
 making it bigger.
 
-`work` claims each task before touching it, so a Claude session and a worker never
-do the same one, checks whether the fault still reproduces before spending a model
-call, and reports `still-broken` rather than `applied` when a fix did not take. It
-never touches a `proposed` task: that status means *found by a tool, not permitted
-yet*.
+`work` claims open and rejected tasks one at a time. It checks whether the
+fault still reproduces before spending a model call and reports `still-broken`
+when a fix did not take. It never picks up a `proposed` task.
+
+A worker renews its ten-minute lease during verification and editing. If it
+crashes, the next `ayna work` can recover the task after expiry, even without
+`watchd`. A worker that loses its claim cannot save a result over a later
+attempt. Recovery cannot undo partial edits or guarantee that a process left
+behind by a crash has stopped.
+
+Stop older workers before upgrading. Manually started tasks and older
+`in_progress` tasks without a recorded worker attempt stay in progress.
+Check the files and confirm nobody is still editing before returning one to
+the queue with `ayna task task-0003 --status open` (use its actual ID).
 
 `ayna work` defaults to `claude -p --permission-mode acceptEdits` and accepts any
 built-in or configured brain. The Puku worker uses the same arguments. Set
