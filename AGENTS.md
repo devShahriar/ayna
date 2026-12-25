@@ -153,9 +153,13 @@ ayna work --once            # take a task and do it
 ayna events --since 0       # everything that happened, whoever was watching
 ```
 
-Tasks are claimed with an expiring lease, so two agents cannot do the same one,
-and a crashed agent's work returns to the pool by itself. `ayna verify` closes
-tasks whose fault no longer reproduces — including ones the user fixed by hand.
+Workers renew their leases while checking and editing. After a crash, the next
+worker can recover the task once its lease expires, even without `watchd`.
+Manually started work stays in progress. Check for partial edits before retrying
+work from an older version with no recorded worker attempt.
+
+`ayna verify` closes tasks whose fault no longer reproduces, including ones
+the user fixed by hand.
 
 `ayna events` reads a durable log. A session that starts an hour late still gets
 the whole story; when a reply says `"more": true`, call again from its `cursor`.

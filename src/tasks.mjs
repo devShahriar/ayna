@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { mkdir, readdir, readFile, writeFile, rm, cp } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
@@ -74,6 +75,48 @@ const CAMEL = {
   verifiedAt: 'verified_at',
 };
 
+export const LEASE_MS = 10 * 60 * 1000;
+
+function recordStatus(db, id, status, now, note, { tabId = null, by = null } = {}) {
+  db.prepare('INSERT INTO task_history (task_id, at, status, note) VALUES (?, ?, ?, ?)').run(
+    id, now, status, note ?? null,
+  );
+  appendEvent(db, { event: 'task', taskId: id, tabId, status, ...(by ? { by } : {}), ...(note ? { note } : {}) });
+}
+
+function clearClaim(db, id) {
+  db.prepare(`UPDATE tasks SET claimed_by = NULL, claim_expires_at = NULL,
+    extra = json_remove(extra, '$.claimedTool', '$.workerAttempt') WHERE id = ?`).run(id);
+}
+
+// An old claim alone cannot tell us who put a task in progress. Only the
+// worker transition below records that this particular attempt did so.
+function workerPickup(row) {
+  const attempt = unpack(row.extra)?.workerAttempt;
+  return row.status === 'in_progress' && attempt?.id && attempt.status === row.status;
+}
+
+// Called under the write lock by both the sweeper and the next worker.
+function expireRows(db, rows, now) {
+  for (const row of rows) {
+    if (workerPickup(row)) {
+      db.prepare("UPDATE tasks SET status = 'open', updated_at = ? WHERE id = ?").run(now, row.id);
+      recordStatus(db, row.id, 'open', now, 'Worker lease expired');
+    }
+    clearClaim(db, row.id);
+  }
+  if (rows.length) appendEvent(db, { event: 'leases-expired', count: rows.length });
+  return rows.length;
+}
+
+export function expireClaims(db, now) {
+  return transact(db, () => {
+    const expired = db.prepare(`SELECT id, status, extra FROM tasks
+      WHERE claimed_by IS NOT NULL AND claim_expires_at < ?`).all(now);
+    return expireRows(db, expired, now);
+  });
+}
+
 export async function openStore(projectDir, { db: given } = {}) {
   const dir = storeDir(projectDir);
   await mkdir(dir, { recursive: true });
@@ -85,6 +128,8 @@ export async function openStore(projectDir, { db: given } = {}) {
   function hydrate(row) {
     if (!row) return null;
     const base = taskDir(row.id);
+    const extra = unpack(row.extra) ?? {};
+    delete extra.workerAttempt;
     const assets = db.prepare('SELECT kind, path FROM task_assets WHERE task_id = ?').all(row.id);
     const region = assets.find((a) => a.kind === 'region');
     return {
@@ -116,7 +161,7 @@ export async function openStore(projectDir, { db: given } = {}) {
         .map((h) => ({ at: new Date(h.at).toISOString(), status: h.status, ...(h.note ? { note: h.note } : {}) })),
       regionScreenshot: region ? path.join(base, region.path) : null,
       attachments: assets.filter((a) => a.kind === 'attachment').map((a) => path.join(base, a.path)),
-      ...unpack(row.extra, {}),
+      ...extra,
     };
   }
 
@@ -157,6 +202,7 @@ export async function openStore(projectDir, { db: given } = {}) {
     const cols = {};
     const extra = {};
     for (const [key, value] of Object.entries(data ?? {})) {
+      if (key === 'workerAttempt') continue;
       const col = CAMEL[key] ?? key;
       if (COLUMNS.has(col)) {
         cols[col] = JSON_COLUMNS.includes(col) ? pack(value) : bindable(value);
@@ -218,57 +264,107 @@ export async function openStore(projectDir, { db: given } = {}) {
     task was raised in: a note carried over from yesterday's review is judged in
     today's, and that verdict belongs in today's activity.
   */
-  async function update(id, patch, note, { tabId = null, by = null } = {}) {
-    const current = db.prepare('SELECT * FROM tasks WHERE id = ?').get(id);
-    if (!current) return null;
-
-    const { cols, extra } = split(patch);
-    const now = Date.now();
-    transact(db, () => {
+  async function update(id, patch, note, options) {
+    return transact(db, () => {
+      const current = db.prepare('SELECT * FROM tasks WHERE id = ?').get(id);
+      if (!current) return null;
+      const { cols, extra } = split(patch);
       const merged = { ...unpack(current.extra, {}), ...extra };
+      // A manual status decision (even the same status) ends worker authority.
+      // Leave the lease to exclude other workers while the old child stops.
+      if ('status' in cols || 'claimed_by' in cols) delete merged.workerAttempt;
+      const now = Date.now();
       const sets = [...Object.keys(cols).map((c) => `${c} = ?`), 'extra = ?', 'updated_at = ?'];
-      db.prepare(`UPDATE tasks SET ${sets.join(', ')} WHERE id = ?`).run(
-        ...Object.values(cols),
-        pack(merged),
-        now,
-        id,
-      );
-      if (patch.status && patch.status !== current.status) {
-        db.prepare('INSERT INTO task_history (task_id, at, status, note) VALUES (?, ?, ?, ?)').run(
-          id, now, patch.status, note ?? null,
-        );
-        appendEvent(db, { event: 'task', taskId: id, tabId, status: patch.status, ...(by ? { by } : {}), ...(note ? { note } : {}) });
-      }
+      db.prepare(`UPDATE tasks SET ${sets.join(', ')} WHERE id = ?`).run(...Object.values(cols), pack(merged), now, id);
+      if (patch.status && patch.status !== current.status) recordStatus(db, id, patch.status, now, note, options);
+      return hydrate(db.prepare('SELECT * FROM tasks WHERE id = ?').get(id));
     });
-    return read(id);
   }
 
-  /**
-   * Take a task, or find someone else already has it.
-   *
-   * A single conditional UPDATE is the whole mechanism: whoever's write lands
-   * first owns it, and the loser is told plainly rather than quietly doing the
-   * same work twice. The lease expires so a worker that dies does not take the
-   * task with it.
-   */
-  async function claim(id, owner, { leaseMs = 10 * 60 * 1000, tool = null } = {}) {
-    const now = Date.now();
-    const won = transact(db, () => {
-      const info = db
-        .prepare(
-          "UPDATE tasks SET claimed_by = ?, claim_expires_at = ?, extra = json_patch(COALESCE(extra, '{}'), json_object('claimedTool', ?)) " +
-            'WHERE id = ? AND (claimed_by IS NULL OR claim_expires_at < ?)',
-        )
-        .run(owner, now + leaseMs, tool, id, now);
-      if (info.changes) appendEvent(db, { event: 'claimed', taskId: id, by: owner, ...(tool ? { tool } : {}) });
-      return info.changes > 0;
-    });
-    return won ? read(id) : null;
+  function take(id, owner, now, leaseMs, tool, attempt = null) {
+    const info = db.prepare(`UPDATE tasks SET claimed_by = ?, claim_expires_at = ?,
+      extra = json_patch(COALESCE(extra, '{}'), ?)
+      WHERE id = ? AND (claimed_by IS NULL OR claim_expires_at < ?)`)
+      .run(owner, now + leaseMs, pack({ claimedTool: tool, workerAttempt: attempt }), id, now);
+    if (!info.changes) return null;
+    appendEvent(db, { event: 'claimed', taskId: id, by: owner, ...(tool ? { tool } : {}) });
+    return hydrate(db.prepare('SELECT * FROM tasks WHERE id = ?').get(id));
+  }
+
+  async function claim(id, owner, { leaseMs = LEASE_MS, tool = null } = {}) {
+    return transact(db, () => take(id, owner, Date.now(), leaseMs, tool));
   }
 
   async function release(id) {
-    db.prepare("UPDATE tasks SET claimed_by = NULL, claim_expires_at = NULL, extra = json_remove(extra, '$.claimedTool') WHERE id = ?").run(id);
+    clearClaim(db, id);
     return read(id);
+  }
+
+  // Select under the same write lock as pickup. An earlier list can be stale
+  // even when the task is free again: another worker may have finished it.
+  function claimNext(owner, tool, tried = new Set()) {
+    return transact(db, () => {
+      const now = Date.now();
+      const candidates = db.prepare(`SELECT id, status, claimed_by, extra FROM tasks
+        WHERE (claimed_by IS NULL OR claim_expires_at < ?)
+          AND (status IN ('open', 'rejected') OR (status = 'in_progress' AND claimed_by IS NOT NULL))
+        ORDER BY id`).all(now);
+      for (const row of candidates) {
+        if (tried.has(row.id)) continue;
+        if (row.status === 'in_progress' && !workerPickup(row)) continue;
+        if (row.claimed_by !== null) expireRows(db, [row], now);
+        const attempt = { id: randomUUID(), status: row.status === 'rejected' ? 'rejected' : 'open' };
+        const task = take(row.id, owner, now, LEASE_MS, tool, attempt);
+        return workerLease(task, owner, tool, attempt);
+      }
+      return null;
+    });
+  }
+
+  function workerLease(task, owner, tool, attempt) {
+    const { id } = task;
+    // Read after BEGIN IMMEDIATE, including the clock: waiting for another
+    // writer can outlast a lease. A PID or caller-supplied name can recur.
+    function guarded(change) {
+      return transact(db, () => {
+        const row = db.prepare('SELECT * FROM tasks WHERE id = ?').get(id);
+        const now = Date.now();
+        if (!row || row.claimed_by !== owner || row.claim_expires_at == null || row.claim_expires_at < now) return false;
+        const active = unpack(row.extra)?.workerAttempt;
+        if (active?.id !== attempt.id || active.status !== row.status || row.status !== attempt.status) return false;
+        return change(row, now);
+      });
+    }
+
+    return {
+      task,
+      current: () => guarded(row => hydrate(row)),
+      renew: () => guarded((row, now) => {
+        db.prepare('UPDATE tasks SET claim_expires_at = ? WHERE id = ?').run(now + LEASE_MS, id);
+        return true;
+      }),
+      start() {
+        if (attempt.status === 'in_progress') return false;
+        const started = guarded((row, now) => {
+          db.prepare(`UPDATE tasks SET status = 'in_progress', updated_at = ?,
+            extra = json_set(extra, '$.workerAttempt.status', 'in_progress') WHERE id = ?`).run(now, id);
+          recordStatus(db, id, 'in_progress', now, `${owner} picked it up`, { by: tool });
+          return true;
+        });
+        if (started) attempt.status = 'in_progress';
+        return started;
+      },
+      finish: (status, note, verdict) => guarded((row, now) => {
+        if (status && status !== row.status) {
+          db.prepare('UPDATE tasks SET status = ?, updated_at = ? WHERE id = ?').run(status, now, id);
+          if (verdict) db.prepare('UPDATE tasks SET verdict = ? WHERE id = ?').run(pack(verdict), id);
+          recordStatus(db, id, status, now, note, { by: status === 'applied' ? tool : null });
+        }
+        clearClaim(db, id);
+        appendEvent(db, { event: 'released', taskId: id, by: owner });
+        return true;
+      }),
+    };
   }
 
   async function remove(id) {
@@ -298,7 +394,7 @@ export async function openStore(projectDir, { db: given } = {}) {
 
   await migrateFromFiles(db, dir);
 
-  return { dir, db, list, get: read, create, update, claim, release, remove, stats };
+  return { dir, db, list, get: read, create, update, claim, claimNext, release, remove, stats };
 }
 
 /**

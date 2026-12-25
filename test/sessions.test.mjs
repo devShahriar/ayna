@@ -173,3 +173,24 @@ describe('the bookkeeper', () => {
     }
   });
 });
+
+test('a sweep must distinguish worker pickup from a manual change under a claim', async t => {
+  const { dir, dispose } = await tempDir();
+  const store = await openStore(dir);
+  t.after(async () => { store.db.close(); await dispose(); });
+  const sessions = await openSessions(dir, { db: store.db });
+  const manual = await store.create({});
+  const worker = await store.create({});
+  const first = store.claimNext('A', 'local');
+  await store.update(manual.id, { status: 'in_progress' });
+  assert.equal(first.start(), false);
+  const second = store.claimNext('B', 'local');
+  assert.ok(second.start());
+  const now = second.task.claimExpiresAt;
+  sessions.sweep({ now });
+  assert.equal((await store.get(worker.id)).claimedBy, 'B');
+  sessions.sweep({ now: now + 1 });
+  assert.equal((await store.get(manual.id)).status, 'in_progress');
+  assert.equal((await store.get(worker.id)).status, 'open');
+  assert.equal(sessions.sweep({ now: now + 2 }).leases, 0);
+});
