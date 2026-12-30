@@ -1,3 +1,4 @@
+import { expireClaims } from './tasks.mjs';
 import { openDb, appendEvent, transact } from './db.mjs';
 import { identify } from './agent.mjs';
 
@@ -209,12 +210,7 @@ export async function openSessions(projectDir, { db: given } = {}) {
       swept.sessions += 1;
     }
 
-    const expired = db
-      .prepare("UPDATE tasks SET claimed_by = NULL, claim_expires_at = NULL, extra = json_remove(extra, '$.claimedTool') WHERE claimed_by IS NOT NULL AND claim_expires_at < ?")
-      .run(now);
-    swept.leases = expired.changes;
-    if (expired.changes) appendEvent(db, { event: 'leases-expired', count: expired.changes });
-
+    swept.leases = expireClaims(db, now);
     return swept;
   }
 

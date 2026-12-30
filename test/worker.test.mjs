@@ -8,12 +8,16 @@
 */
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { writeFile, readFile, chmod } from 'node:fs/promises';
 import path from 'node:path';
 
 import { work, brainFor, promptFor, runBrain } from '../src/worker.mjs';
+import { eventsSince, latestSeq } from '../src/db.mjs';
+import { openSessions } from '../src/sessions.mjs';
 import { openStore } from '../src/tasks.mjs';
-import { tempDir } from './helpers.mjs';
+import { eventually, tempDir } from './helpers.mjs';
 
 async function fakeBrain(dir, { fails = false } = {}) {
   const file = path.join(dir, 'brain.mjs');
@@ -220,3 +224,207 @@ test('work launches Codex and configured custom brains with their selected argum
     assert.match(args, /What they said: edit the file/);
   }
 });
+
+async function queue(t) {
+  const { dir, dispose } = await tempDir();
+  const store = await openStore(dir);
+  const { db } = store;
+  t.after(async () => { db.close(); await dispose(); });
+  const sessions = await openSessions(dir, { db });
+  const brain = { name: 'local', cmd: process.execPath, args: ['-e', "require('fs').appendFileSync('starts', 'x')"] };
+  const run = (options) => work({ projectDir: dir, brain, ...options });
+  const expire = (id) => db.prepare('UPDATE tasks SET claim_expires_at = 0 WHERE id = ?').run(id);
+  return { dir, db, store, sessions, brain, run, expire };
+}
+
+describe('worker leases', () => {
+  for (const sweep of [false, true]) {
+    test(`two workers recover one interrupted pickup ${sweep ? 'after sweeping' : 'without a watcher'}`, async t => {
+      const { dir, db, store, sessions, brain, run, expire } = await queue(t);
+      const { id } = await store.create({ comment: 'recover me' });
+      // Exit between pickup and spawn. A thrown exception would run finally.
+      const worker = new URL('../src/worker.mjs', import.meta.url);
+      const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
+        import { work } from ${JSON.stringify(worker.href)};
+        await work({ projectDir: process.cwd(), brain: ${JSON.stringify(brain)},
+          onEvent(e) { if (e.event === 'working') process.exit(73); } });
+      `], { cwd: dir, timeout: 10000 });
+      assert.equal(child.status, 73, child.stderr?.toString());
+      assert.equal((await store.get(id)).status, 'in_progress');
+      assert.equal((await run()).worked, 0);
+      const cursor = latestSeq(db);
+      expire(id);
+      if (sweep) {
+        assert.equal(sessions.sweep().leases, 1);
+        assert.equal(sessions.sweep().leases, 0);
+        assert.equal((await store.get(id)).status, 'open');
+      }
+      const results = await Promise.all([run({ owner: 'A' }), run({ owner: 'B' })]);
+      assert.equal(results[0].worked + results[1].worked, 1);
+      assert.equal(await readFile(path.join(dir, 'starts'), 'utf8'), 'x');
+      const row = await store.get(id);
+      assert.equal(row.claimedBy, null);
+      assert.deepEqual(row.history.map(h => h.status), ['open', 'in_progress', 'open', 'in_progress', 'applied']);
+      const events = eventsSince(db, cursor);
+      for (const name of ['claimed', 'released', 'leases-expired']) {
+        assert.equal(events.filter(e => e.event === name).length, 1, name);
+      }
+      assert.equal(events.filter(e => e.status === 'in_progress').length, 1);
+    });
+  }
+
+  test('expired open and rejected work is available without sweeping, manual and reviewed work stays put', async t => {
+    const { store, sessions, run } = await queue(t);
+    const keep = ['in_progress', 'proposed', 'applied', 'approved', 'obsolete', 'needs_confirmation'];
+    for (const status of [...keep, 'open', 'rejected']) {
+      const task = await store.create({ status });
+      await store.claim(task.id, 'old', { leaseMs: -1, tool: 'local' });
+    }
+    assert.equal((await run()).worked, 2);
+    sessions.sweep();
+    assert.equal((await run()).worked, 0);
+    assert.deepEqual((await store.list()).map(t => t.status), [...keep, 'applied', 'applied']);
+  });
+
+  test('a worker paused in verification cannot repeat a completed task', async t => {
+    const { store, run, dir, expire, sessions } = await queue(t);
+    const { id } = await store.create({});
+    await run({ verify: async ([task]) => {
+      if (task.status === 'open') {
+        expire(id);
+        sessions.sweep();
+        assert.equal((await run()).worked, 1);
+      }
+      return [];
+    } });
+    assert.equal(await readFile(path.join(dir, 'starts'), 'utf8'), 'x');
+    assert.equal((await store.get(id)).status, 'applied');
+  });
+
+  for (const replacement of ['other', 'same']) {
+    test(`late completion cannot overwrite or release a replacement with the ${replacement} owner`, async t => {
+      const { store, db, expire, run } = await queue(t);
+      const { id } = await store.create({});
+      let cursor;
+      await run({ owner: 'same', verify: async ([task]) => {
+        if (task.status === 'in_progress') {
+          expire(id);
+          assert.ok(await store.claim(id, replacement, { tool: 'new' }));
+          await store.update(id, { status: 'approved' });
+          cursor = latestSeq(db);
+        }
+        return [];
+      } });
+      const row = await store.get(id);
+      assert.equal(row.claimedBy, replacement);
+      assert.equal(row.status, 'approved');
+      assert.equal(row.claimedTool, 'new');
+      assert.deepEqual(eventsSince(db, cursor), []);
+    });
+  }
+
+  test('an explicit manual handoff wins even at the same status', async t => {
+    const { store, run, sessions } = await queue(t);
+    const { id } = await store.create({});
+    await run({ verify: async ([task]) => {
+      if (task.status === 'in_progress') await store.update(id, { status: 'in_progress' }, 'taking over');
+      return [];
+    } });
+    sessions.sweep({ now: Date.now() + 900000 });
+    assert.equal((await store.get(id)).status, 'in_progress');
+    assert.equal((await run()).worked, 0);
+  });
+
+  test('an unexpected post-check error leaves a retryable task', async t => {
+    const { store, run } = await queue(t);
+    const { id } = await store.create({});
+    await assert.rejects(run({ verify: async ([task]) => {
+      if (task.status === 'in_progress') throw new Error('check failed');
+      return [];
+    } }), /check failed/);
+    assert.equal((await store.get(id)).claimedBy, null);
+    assert.equal((await run()).worked, 1);
+  });
+
+  test('cancellation at pickup prevents launch and releases the task', async t => {
+    const { store, run, dir } = await queue(t);
+    const { id } = await store.create({});
+    const controller = new AbortController();
+    await run({ signal: controller.signal, onEvent(e) { if (e.event === 'working') controller.abort(); } });
+    assert.equal(existsSync(path.join(dir, 'starts')), false);
+    const row = await store.get(id);
+    assert.equal(row.status, 'open');
+    assert.equal(row.claimedBy, null);
+  });
+
+  test('renews throughout both checks and a live child without another pickup', async t => {
+    const { store, db, run, dir, sessions, brain } = await queue(t);
+    const { id } = await store.create({});
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    const clock = Date.now;
+    let offset = 0;
+    t.mock.method(Date, 'now', () => clock() + offset);
+    async function advance() {
+      const original = (await store.get(id)).claimExpiresAt;
+      for (let i = 0; i < 4; i++) {
+        offset += 200000;
+        t.mock.timers.tick(200000);
+      }
+      assert.ok(Date.now() > original);
+      assert.equal(sessions.sweep().leases, 0);
+      assert.equal((await run()).worked, 0);
+    }
+    brain.args[1] += `; const timer = setInterval(() => {
+      if (require('fs').existsSync('done')) clearInterval(timer);
+    }, 10); setTimeout(() => process.exit(1), 10000).unref()`;
+    const ready = Promise.withResolvers();
+    const job = run({ verify: async () => { await advance(); ready.resolve(); return []; } });
+    try {
+      await Promise.race([ready.promise, job]);
+      await eventually(() => existsSync(path.join(dir, 'starts')));
+      await advance();
+    } finally {
+      await writeFile(path.join(dir, 'done'), '');
+      await job;
+    }
+    assert.equal((await store.get(id)).status, 'applied');
+    assert.equal(eventsSince(db).filter(e => e.event === 'claimed').length, 1);
+  });
+});
+
+for (const cause of ['abort', 'takeover', 'renewal error']) {
+  test(`a running brain stops on ${cause}`, async t => {
+    const { store, run, dir, db, brain, expire } = await queue(t);
+    const { id } = await store.create({});
+    const controller = new AbortController();
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    brain.args[1] = `
+      const fs = require('node:fs');
+      process.on('SIGTERM', () => { fs.writeFileSync('stopped', 'yes'); process.exit(0); });
+      fs.writeFileSync('running', 'yes');
+      setTimeout(() => process.exit(9), 10000);
+    `;
+    const job = run({ signal: controller.signal, owner: 'A' });
+    t.after(() => controller.abort());
+    await eventually(() => existsSync(path.join(dir, 'running')));
+    if (cause === 'abort') {
+      controller.abort();
+    } else {
+      if (cause === 'takeover') {
+        expire(id);
+        assert.ok(await store.claim(id, 'B'));
+      } else {
+        db.exec(`CREATE TRIGGER reject_renewal BEFORE UPDATE OF claim_expires_at ON tasks
+          BEGIN SELECT RAISE(ABORT, 'renewal failed'); END`);
+      }
+      t.mock.timers.tick(200000);
+    }
+    if (cause === 'renewal error') await assert.rejects(job, /renewal failed/);
+    else await job;
+    assert.ok(existsSync(path.join(dir, 'stopped')));
+    const row = await store.get(id);
+    assert.equal(row.status, cause === 'abort' ? 'open' : 'in_progress');
+    assert.equal(row.claimedBy, { abort: null, takeover: 'B', 'renewal error': 'A' }[cause]);
+    assert.equal(eventsSince(db).filter(e => e.event === 'released').length, cause === 'abort' ? 1 : 0);
+  });
+}

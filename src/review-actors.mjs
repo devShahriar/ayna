@@ -36,6 +36,6 @@ export function activeWorkers(db, now = Date.now()) {
     SELECT t.id, t.comment, t.status, t.claimed_by AS owner,
       COALESCE(json_extract(t.extra, '$.claimedTool'), s.tool) AS tool
     FROM tasks t LEFT JOIN sessions s ON s.id = t.claimed_by
-    WHERE t.claimed_by IS NOT NULL AND (t.claim_expires_at IS NULL OR t.claim_expires_at > ?)
+    WHERE t.claimed_by IS NOT NULL AND (t.claim_expires_at IS NULL OR t.claim_expires_at >= ?)
   `).all(now);
 }

@@ -324,3 +324,53 @@ describe('what is owed', () => {
     }
   });
 });
+
+test('an expired worker cannot renew, finish or release a new attempt with the same owner and status', async t => {
+  const { dir, dispose } = await tempDir();
+  const store = await openStore(dir);
+  const peer = await openStore(dir);
+  t.after(async () => { peer.db.close(); store.db.close(); await dispose(); });
+  const { id } = await store.create({ fix: 'keep me' });
+  const old = store.claimNext('worker', 'local');
+  assert.ok(old.start());
+  await peer.update(id, { source: 'user' });
+  assert.ok(old.renew());
+  store.db.prepare('UPDATE tasks SET claim_expires_at = 0 WHERE id = ?').run(id);
+  assert.equal(old.renew(), false);
+  assert.equal(old.finish('applied'), false);
+
+  const next = peer.claimNext('worker', 'local');
+  assert.ok(next.start());
+  const cursor = latestSeq(store.db);
+  assert.equal(old.current(), false);
+  assert.equal(old.renew(), false);
+  assert.equal(old.finish('open', 'late failure'), false);
+  assert.equal(old.finish('applied'), false);
+  assert.equal(old.finish(null), false);
+  assert.deepEqual(eventsSince(store.db, cursor), []);
+  assert.ok(next.finish('applied'));
+  const row = await store.get(id);
+  assert.equal(row.fix, 'keep me');
+  assert.equal(row.source, 'user');
+  assert.equal(row.claimedTool, undefined);
+  assert.equal(store.claimNext('worker', 'local'), null);
+});
+
+test('completion and release roll back together if the event cannot be written', async t => {
+  const { dir, dispose } = await tempDir();
+  const store = await openStore(dir);
+  const { db } = store;
+  t.after(async () => { db.close(); await dispose(); });
+  const { id } = await store.create({});
+  const lease = store.claimNext('worker', 'local');
+  lease.start();
+  const before = await store.get(id);
+  const cursor = latestSeq(db);
+  db.exec(`CREATE TEMP TRIGGER reject_release BEFORE INSERT ON events WHEN NEW.event = 'released'
+    BEGIN SELECT RAISE(ABORT, 'release failed'); END`);
+  assert.throws(() => lease.finish('applied'), /release failed/);
+  assert.deepEqual(await store.get(id), before);
+  assert.deepEqual(eventsSince(db, cursor), []);
+  db.exec('DROP TRIGGER reject_release');
+  assert.ok(lease.finish('applied'));
+});
