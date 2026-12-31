@@ -428,3 +428,17 @@ for (const cause of ['abort', 'takeover', 'renewal error']) {
     assert.equal(eventsSince(db).filter(e => e.event === 'released').length, cause === 'abort' ? 1 : 0);
   });
 }
+
+test('worker picks eligible tasks in numeric order across 10000', async t => {
+  const { db, store, run } = await queue(t);
+  const insert = db.prepare('INSERT INTO tasks (id, status, created_at, updated_at) VALUES (?, ?, 1, 1)');
+  insert.run('task-9997', 'proposed');
+  insert.run('task-9998', 'open');
+  insert.run('task-9999', 'rejected');
+  insert.run('task-10000', 'open');
+  await store.claim('task-9998', 'other');
+  const result = await run();
+  assert.deepEqual(result.tasks.map(task => task.id), ['task-9999', 'task-10000']);
+  assert.equal((await store.get('task-9998')).claimedBy, 'other');
+  assert.equal((await store.get('task-9997')).status, 'proposed');
+});

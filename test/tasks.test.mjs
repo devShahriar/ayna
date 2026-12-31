@@ -295,3 +295,50 @@ describe('watching the store', () => {
     }
   });
 });
+
+describe('numeric task IDs', () => {
+  async function seeded(t, ...ids) {
+    const { dir, dispose } = await tempDir();
+    const store = await openStore(dir);
+    t.after(async () => { store.db.close(); await dispose(); });
+    const insert = store.db.prepare("INSERT INTO tasks (id, status, created_at, updated_at) VALUES (?, 'open', 1, 1)");
+    for (const id of ids) insert.run(id);
+    return { dir, store };
+  }
+
+  test('creation and listing cross 9999 even when reopening at 10000', async t => {
+    const { dir, store } = await seeded(t, 'task-9998');
+    const file = path.join(dir, 'crop.png');
+    await writeFile(file, 'original');
+    assert.equal((await store.create({}, { regionScreenshot: file })).id, 'task-9999');
+    assert.equal((await store.create({})).id, 'task-10000');
+
+    const reopened = await openStore(dir);
+    try {
+      assert.equal((await reopened.create({})).id, 'task-10001');
+      const tasks = await reopened.list();
+      assert.deepEqual(tasks.map(task => task.id), ['task-9998', 'task-9999', 'task-10000', 'task-10001']);
+      assert.equal(await readFile(tasks[1].regionScreenshot, 'utf8'), 'original');
+      assert.equal(tasks[1].history[0].status, 'open');
+    } finally {
+      reopened.db.close();
+    }
+  });
+
+  test('gaps and different padding preserve existing names and numeric order', async t => {
+    const { store } = await seeded(t, 'task-9', 'task-00009', 'task-0010', 'task-9999', 'task-10002');
+    assert.equal((await store.create({})).id, 'task-10003');
+    assert.deepEqual((await store.list()).map(task => task.id),
+      ['task-00009', 'task-9', 'task-0010', 'task-9999', 'task-10002', 'task-10003']);
+  });
+
+  test('crosses the next width and increments large suffixes exactly', async t => {
+    const { store } = await seeded(t, 'task-99999', 'task-invalid');
+    assert.equal((await store.create({})).id, 'task-100000');
+    assert.equal((await store.create({})).id, 'task-100001');
+    store.db.prepare("INSERT INTO tasks (id, status, created_at, updated_at) VALUES (?, 'open', 1, 1)")
+      .run('task-9223372036854775808');
+    assert.equal((await store.create({})).id, 'task-9223372036854775809');
+    assert.ok(await store.get('task-invalid'));
+  });
+});

@@ -39,6 +39,13 @@ const { DatabaseSync } = await import('node:sqlite');
 
 export const SCHEMA_VERSION = 2;
 
+// Compare decimal suffixes without rounding them to a machine integer.
+// Older task directories can have different padding, so break ties by name.
+const digits = "ltrim(substr(id, 6), '0')";
+const taskIdKeys = [`length(${digits})`, digits, 'id'];
+export const TASK_ID_ORDER = taskIdKeys.join(', ');
+export const TASK_ID_DESC = taskIdKeys.map(key => key + ' DESC').join(', ');
+
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS sessions (
   id            TEXT PRIMARY KEY,
@@ -129,6 +136,7 @@ CREATE TABLE IF NOT EXISTS cursors (
   seen_at   INTEGER NOT NULL
 );
 
+CREATE INDEX IF NOT EXISTS tasks_numeric_id ON tasks(${TASK_ID_ORDER});
 CREATE INDEX IF NOT EXISTS tasks_status ON tasks(status);
 CREATE INDEX IF NOT EXISTS tasks_url ON tasks(url);
 CREATE INDEX IF NOT EXISTS events_at ON events(at);
