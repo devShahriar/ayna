@@ -897,3 +897,53 @@ test('loop and critique send every turn to the configured CLI', { skip: !hasBrow
     expected.forEach((role, i) => assert.ok(calls[i].includes(role), calls[i]));
   }
 });
+
+async function verificationProject(t, target) {
+  const { openStore } = await import('../src/tasks.mjs');
+  const { dir, dispose } = await tempDir();
+  const store = await openStore(dir);
+  t.after(async () => { store.db.close(); await dispose(); });
+  const fixture = { cmd: process.execPath, args: ['-e', "require('node:fs').appendFileSync('calls', 'x')"] };
+  await writeFile(path.join(dir, 'ayna.config.json'), JSON.stringify({ target, brains: { fixture } }));
+  const create = url => store.create({ url, comment: 'covered: Save', selector: 'button#save' });
+  return { dir, store, create };
+}
+
+test('work refuses to edit if target startup fails', async t => {
+  const { dir, store, create } = await verificationProject(t, { port: -1 });
+  const task = await create('/app');
+  const result = await ayna(dir, ['work', '--brain', 'fixture']);
+  assert.equal(result.code, 1);
+  assert.match(result.stdout + result.stderr, /target/i);
+  assert.equal(existsSync(path.join(dir, 'calls')), false);
+  assert.deepEqual(await store.get(task.id), task);
+});
+
+test('verify and work keep inaccessible routes pending while a clear route closes', { skip: !hasBrowser }, async t => {
+  const server = http.createServer((req, res) => {
+    if (req.url === '/private') return res.writeHead(302, { Location: '/login' }).end();
+    res.writeHead(req.url === '/error' ? 500 : 200, { 'Content-Type': 'text/html' });
+    res.end(req.url === '/login' ? '<form><input type="password"></form>' : '<button id="save">Save</button>');
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const url = 'http://127.0.0.1:' + server.address().port;
+  const { dir, create, store } = await verificationProject(t, { url });
+  const blocked = await create(url + '/private');
+  const error = await create('/error');
+  const clear = await create('/clear');
+  const res = await ayna(dir, ['verify', '--headless', '--json']);
+  assert.equal(res.code, 0, res.stderr);
+  const { verdicts } = JSON.parse(res.stdout);
+  assert.equal(verdicts.find(v => v.id === blocked.id).unavailable, 'authentication');
+  assert.match(verdicts.find(v => v.id === error.id).why, /500/);
+  assert.deepEqual(await store.get(blocked.id), blocked);
+  assert.deepEqual(await store.get(error.id), error);
+  assert.equal((await store.get(clear.id)).status, 'obsolete');
+
+  const worker = await ayna(dir, ['work', '--brain', 'fixture', '--iterations', '1', '--json']);
+  assert.equal(worker.code, 0, worker.stderr);
+  assert.equal(JSON.parse(worker.stdout).tasks[0].outcome, 'deferred');
+  assert.equal(existsSync(path.join(dir, 'calls')), false);
+  assert.equal((await store.get(blocked.id)).status, 'open');
+});

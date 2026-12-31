@@ -206,6 +206,12 @@ async function workOne(lease, { projectDir, owner, brain, verify, onEvent, signa
     if (verify) {
       const [verdict] = await check(lease.task);
       if (stop.aborted) return cancel();
+      if (verdict?.unavailable) {
+        if (!lease.finish(null)) return skipped();
+        const { unavailable, why } = verdict;
+        onEvent({ event: 'deferred', taskId: id, unavailable, why });
+        return { id, outcome: 'deferred', unavailable, why };
+      }
       if (verdict?.verdict === 'gone') {
         if (!lease.finish('obsolete', verdict.why, verdict)) return skipped();
         onEvent({ event: 'task', taskId: id, status: 'obsolete', why: verdict.why });
@@ -233,20 +239,24 @@ async function workOne(lease, { projectDir, owner, brain, verify, onEvent, signa
     }
 
     let outcome = 'applied';
+    let verification;
     let note = result.out.split('\n').slice(-4).join(' ').slice(0, 300);
     if (verify) {
       const current = lease.current();
       if (!current) return skipped();
       const [after] = await check(current);
       if (stop.aborted) return cancel();
-      if (after?.verdict === 'reproduces') {
+      if (after?.unavailable) {
+        outcome = 'unverified';
+        verification = { unavailable: after.unavailable, why: after.why };
+      } else if (after?.verdict === 'reproduces') {
         outcome = 'still-broken';
         note = `${brain.name} finished but the fault still reproduces`;
       }
     }
     if (!lease.finish('applied', note)) return skipped();
-    onEvent({ event: 'applied', taskId: id, by: owner, outcome, note });
-    return { id, outcome, note };
+    onEvent({ event: 'applied', taskId: id, by: owner, outcome, note, ...verification });
+    return { id, outcome, note, ...verification };
   } catch (err) {
     if (!lost.signal.aborted) lease.finish(started ? 'open' : null, 'Worker interrupted, check for partial edits');
     throw err;

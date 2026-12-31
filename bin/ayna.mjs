@@ -813,19 +813,8 @@ async function main() {
       await importLegacy(PROJECT, store);
 
       const brain = brainFor(cfg, values.brain);
-      const server = await startTarget(cfg).catch(() => null);
-      const browser = server ? await openBrowser({ headless: true, browser: browserMode(cfg) }) : null;
-
-      // One browser for the whole run, handed to the checker.
-      const verify = browser
-        ? (tasks) =>
-            verifyTasks({
-              browser,
-              url: server.url,
-              tasks,
-              viewport: cfg.viewports[0],
-            }).catch(() => tasks.map((t) => ({ id: t.id, verdict: 'unknown' })))
-        : null;
+      const { server, browser } = await startVerification(cfg, true);
+      const verify = tasks => verifyTasks({ browser, url: server.url, tasks, viewport: cfg.viewports[0] });
 
       const say = values.json ? () => {} : (m) => info(m);
       if (!values.json) banner(`ayna work · ${brain.name}`);
@@ -840,6 +829,8 @@ async function main() {
           onEvent: (e) => {
             if (values.json) return;
             if (e.event === 'working') say(`${e.taskId} — ${e.comment ?? ''}`);
+            else if (e.event === 'deferred') warn(`${e.taskId} deferred — ${e.why}. No edits made.`);
+            else if (e.outcome === 'unverified') warn(`${e.taskId} applied but unverified — ${e.why}. Retry verification.`);
             else if (e.event === 'applied') say(`${e.taskId} ${e.outcome}${e.outcome === 'still-broken' ? ' ✗' : ' ✓'}`);
             else if (e.event === 'failed') fail(`${e.taskId} — ${e.why}`);
             else if (e.event === 'task') say(`${e.taskId} was already fixed`);
@@ -849,7 +840,9 @@ async function main() {
         if (values.json) console.log(JSON.stringify(result, null, 2));
         else {
           console.log('');
-          ok(`${result.worked} task${result.worked === 1 ? '' : 's'} worked`);
+          const blocked = result.tasks.filter(t => t.unavailable).length;
+          if (blocked) warn(`${result.worked} attempted · ${blocked} could not be verified`);
+          else ok(`${result.worked} task${result.worked === 1 ? '' : 's'} worked`);
         }
       } finally {
         await browser?.close().catch(() => {});
@@ -872,27 +865,10 @@ async function main() {
         return;
       }
 
-      const server = await startTarget(cfg);
-      const browser = await openBrowser({ headless: headlessMode(cfg), browser: browserMode(cfg) });
-      let verdicts = [];
+      const { server, browser } = await startVerification(cfg, headlessMode(cfg));
+      let verdicts;
       try {
-        // One page per URL: the tasks belong to whatever they were raised on.
-        const byUrl = new Map();
-        for (const t of tasks) {
-          const key = (t.url ?? server.url).split('#')[0];
-          if (!byUrl.has(key)) byUrl.set(key, []);
-          byUrl.get(key).push(t);
-        }
-        for (const [pageUrl, group] of byUrl) {
-          verdicts.push(
-            ...(await verifyTasks({
-              browser,
-              url: pageUrl,
-              tasks: group,
-              viewport: cfg.viewports[0],
-            }).catch(() => group.map((t) => ({ id: t.id, verdict: 'unknown', why: 'the page could not be opened' })))),
-          );
-        }
+        verdicts = await verifyTasks({ browser, url: server.url, tasks, viewport: cfg.viewports[0] });
       } finally {
         await browser.close().catch(() => {});
         await server.close().catch(() => {});
@@ -909,7 +885,10 @@ async function main() {
           console.log(`  ${mark} ${v.id.padEnd(11)} ${v.verdict}${v.why ? ' — ' + v.why : ''}`);
         }
         console.log('');
-        ok(`${applied.obsolete} closed as already fixed · ${applied.asked} need your word · ${applied.untouched} unchanged`);
+        const blocked = verdicts.filter(v => v.unavailable).length;
+        const summary = `${applied.obsolete} closed as already fixed · ${applied.asked} need your word · ${applied.untouched} unchanged`;
+        if (blocked) warn(`${summary} (${blocked} could not be verified)`);
+        else ok(summary);
       }
       return;
     }
@@ -2273,6 +2252,20 @@ function browserMode(cfg) {
   if (b.executablePath) return b.executablePath;
   if (b.channel) return b.channel;
   return undefined; // let the browser module resolve the default
+}
+
+// A CLI worker must not silently run without its verifier.
+async function startVerification(cfg, headless) {
+  const server = await startTarget(cfg).catch(() => {
+    throw new Error('Could not start the target for verification. Check your target configuration.');
+  });
+  try {
+    const browser = await openBrowser({ headless, browser: browserMode(cfg) });
+    return { server, browser };
+  } catch (err) {
+    await server.close().catch(() => {});
+    throw err;
+  }
 }
 
 /** Shared setup for the one-shot commands: server up, browser open, output dir ready. */

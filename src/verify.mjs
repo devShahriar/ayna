@@ -52,13 +52,34 @@ const sameLook = (a, b) =>
   Math.abs(a.box[0] - b.box[0]) < 3 && Math.abs(a.box[1] - b.box[1]) < 3;
 
 function resolveTaskUrl(taskUrl, fallbackUrl) {
-  if (!taskUrl) return fallbackUrl;
-  if (!fallbackUrl) return taskUrl;
   try {
-    return new URL(taskUrl, fallbackUrl).href;
+    if (taskUrl && !taskUrl.trim()) return null;
+    const target = new URL(taskUrl || fallbackUrl, fallbackUrl || undefined);
+    return ['http:', 'https:', 'file:'].includes(target.protocol) ? target.href : null;
   } catch {
-    return taskUrl;
+    return null;
   }
+}
+
+// A failed navigation can leave the previous document fully readable.
+async function measure(page, url) {
+  const response = await gotoSettled(page, url, { settleMs: 2000 }).catch(() => null);
+  if (response === null) return { unavailable: 'navigation', why: 'Could not load the target page' };
+  const status = response?.status();
+  if (status >= 400 || status === 204 || status === 205) {
+    return { unavailable: 'http', why: `Target page returned HTTP ${status}` };
+  }
+  await settle(page, 1500);
+  const audit = await page.evaluate(CHECKS).catch(() => null);
+  if (audit?.blocked) {
+    return audit.blocked === 'authentication'
+      ? { unavailable: 'authentication', why: 'Sign-in required to check the target page' }
+      : { unavailable: 'blocked', why: 'Access to the target page was blocked' };
+  }
+  if (!audit || audit.unavailable || !Array.isArray(audit.covered)) {
+    return { unavailable: 'measurement', why: 'Could not measure the target page' };
+  }
+  return audit;
 }
 
 /**
@@ -68,41 +89,45 @@ function resolveTaskUrl(taskUrl, fallbackUrl) {
  * with an opinion about somebody else's work.
  */
 export async function verifyTasks({ browser, context, url, tasks, viewport }) {
-  const ctx =
-    context ??
-    (await measuringContext(browser, viewport));
-  const page = ctx.pages()[0] ?? (await ctx.newPage());
-
   const verdicts = [];
-  try {
-    const byUrl = new Map();
-    for (const task of tasks) {
-      const targetUrl = resolveTaskUrl(task.url, url);
-      if (!byUrl.has(targetUrl)) byUrl.set(targetUrl, []);
-      byUrl.get(targetUrl).push(task);
+  const byUrl = new Map();
+  for (const task of tasks) {
+    const targetUrl = resolveTaskUrl(task.url, url);
+    if (!byUrl.has(targetUrl)) byUrl.set(targetUrl, []);
+    byUrl.get(targetUrl).push(task);
+  }
+
+  for (const [targetUrl, urlTasks] of byUrl) {
+    const unknown = (unavailable, why) => {
+      for (const { id } of urlTasks) verdicts.push({ id, verdict: 'unknown', unavailable, why });
+    };
+    if (!targetUrl) {
+      unknown('missing-target', 'No valid URL available for task');
+      continue;
     }
 
-    for (const [targetUrl, urlTasks] of byUrl) {
-      if (!targetUrl) {
-        for (const task of urlTasks) {
-          verdicts.push({ id: task.id, verdict: 'unknown', why: 'no url available for task' });
-        }
+    // A fresh page also gives fragment routes their own navigation response.
+    const ctx = context ?? await measuringContext(browser, viewport).catch(() => null);
+    if (!ctx) {
+      unknown('navigation', 'Could not open a browser context for verification');
+      continue;
+    }
+    let page;
+    try {
+      // A page-only adapter supplies its own page. Never commandeer a browser tab.
+      page = ctx.newPage ? await ctx.newPage().catch(() => null) : ctx.pages()[0];
+      if (!page) {
+        unknown('navigation', 'Could not open a page for verification');
+        continue;
+      }
+      const measured = await measure(page, targetUrl);
+      if (measured.unavailable) {
+        unknown(measured.unavailable, measured.why);
         continue;
       }
 
-      await gotoSettled(page, targetUrl, { settleMs: 2000 }).catch(() => {});
-      await settle(page, 1500);
-
-      const measured = await page.evaluate(CHECKS).catch((e) => ({ unavailable: e.message.split('\n')[0] }));
-
       for (const task of urlTasks) {
         const kind = checkKindOf(task);
-
-        if (measured.unavailable) {
-          // The page could not be measured, so nothing is known about any of them.
-          verdicts.push({ id: task.id, verdict: 'unknown', why: measured.unavailable });
-          continue;
-        }
 
         if (kind && Array.isArray(measured[kind])) {
           const still = measured[kind].some(
@@ -125,7 +150,13 @@ export async function verifyTasks({ browser, context, url, tasks, viewport }) {
           Subjective. The most that can be said is whether the thing it was about
           still looks the way it did — and that is a reason to ask, not to close.
         */
-        const now = await page.evaluate(FINGERPRINT, task.selector ?? null).catch(() => null);
+        let now;
+        try {
+          now = await page.evaluate(FINGERPRINT, task.selector ?? null);
+        } catch {
+          verdicts.push({ id: task.id, verdict: 'unknown', unavailable: 'measurement', why: 'Could not inspect the element' });
+          continue;
+        }
         const before = task.fingerprint ?? null;
 
         if (now?.missing) {
@@ -139,9 +170,10 @@ export async function verifyTasks({ browser, context, url, tasks, viewport }) {
           verdicts.push({ id: task.id, verdict: 'changed', fingerprint: now, why: 'it has changed since you wrote this' });
         }
       }
+    } finally {
+      if (!context) await ctx.close().catch(() => {});
+      else if (page && ctx.newPage) await page.close().catch(() => {});
     }
-  } finally {
-    if (!context) await ctx.close().catch(() => {});
   }
   return verdicts;
 }
