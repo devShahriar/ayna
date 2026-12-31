@@ -15,6 +15,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import http from 'node:http';
 
+import { openStore } from '../src/tasks.mjs';
 import { tempDir, fixtureSite, hasBrowser } from './helpers.mjs';
 
 const exec = promisify(execFile);
@@ -92,6 +93,19 @@ describe('cli: configuration', () => {
     } finally {
       await dispose();
     }
+  });
+
+  test('the documented single-task command parses and appears in help', async (t) => {
+    const { dir, dispose } = await tempDir();
+    t.after(dispose);
+    const guide = await readFile(new URL('../AGENTS.md', import.meta.url), 'utf8');
+    const example = guide.match(/^ayna (work [^#\n]+)/m);
+    assert.ok(example, 'expected an ayna work example in AGENTS.md');
+    const args = example[1].trim().split(/\s+/);
+    const res = await ayna(dir, [...args, '--help']);
+    assert.equal(res.code, 0, res.stderr + res.stdout);
+    assert.deepEqual(args, ['work', '--iterations', '1']);
+    assert.match(res.stdout, /work --iterations 1\b/);
   });
 
   test('an unknown command fails loudly', async () => {
@@ -779,6 +793,32 @@ describe('CLI brain selection', () => {
         assert.equal(existsSync(path.join(dir, 'calls')), false);
       }
     });
+  }
+});
+
+test('work attempts one task with --iterations 1 and drains the queue by default', { skip: !hasBrowser }, async () => {
+  for (const limited of [true, false]) {
+    const { dir, dispose } = await tempDir();
+    const store = await openStore(dir);
+    try {
+      await fixtureSite(path.join(dir, 'site'));
+      const brain = { cmd: process.execPath, args: ['-e', "require('node:fs').appendFileSync('calls', 'x')"] };
+      await writeFile(path.join(dir, 'ayna.config.json'), JSON.stringify({
+        target: { root: 'site', port: 0 },
+        brains: { fixture: brain },
+      }));
+      for (const comment of ['first', 'second']) await store.create({ comment, status: 'open' });
+
+      const args = ['work', '--brain', 'fixture', '--json'];
+      if (limited) args.push('--iterations', '1');
+      const res = await ayna(dir, args);
+      assert.equal(res.code, 0, res.stderr + res.stdout);
+      assert.equal(await readFile(path.join(dir, 'calls'), 'utf8'), limited ? 'x' : 'xx');
+      assert.deepEqual((await store.list()).map((task) => task.status), ['applied', limited ? 'open' : 'applied']);
+    } finally {
+      store.db.close();
+      await dispose();
+    }
   }
 });
 

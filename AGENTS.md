@@ -149,7 +149,7 @@ deciding your agent does not exist:
 ```bash
 ayna tasks                  # everything outstanding here
 ayna verify                 # ask each open task whether it still applies
-ayna work --once            # take a task and do it
+ayna work --iterations 1    # attempt at most one eligible task
 ayna events --since 0       # everything that happened, whoever was watching
 ```
 
