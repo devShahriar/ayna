@@ -45,6 +45,7 @@ ${bold('TASKS')}
   propose     Put a change in front of the user before making it
   watchd      Bookkeeping in the background: start | stop | status
   work        Take tasks off the queue and do them (--brain claude|cursor|…)
+              Use ayna work --iterations 1 to attempt at most one eligible task.
   verify      Ask each open task whether it still applies; closes what is fixed
   preview     Try CSS variants in their window before writing any of it to source
   agents      Who is working here, which tab each holds, and what they claimed
@@ -94,7 +95,8 @@ ${bold('SETUP')}
   init        Write ayna.config.json into the current project
 
 ${bold('OPTIONS')}
-  -n, --iterations <n>   How many improvement rounds (default: config, 3)
+  -n, --iterations <n>   loop: improvement rounds (default: config, 3)
+                         work: maximum tasks to attempt (default: unlimited)
   -m, --model <name>     model for the brain (provider-specific name)
   -b, --brain <name>     headless agent (work: any; loop/critique: ${STRUCTURED_PROVIDERS.join('|')})
       --url <url>        The page to open — path, query and hash are honoured
