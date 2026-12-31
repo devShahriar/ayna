@@ -262,6 +262,10 @@ that no longer reproduces closes itself with the evidence. Anything asked for in
 words is only ever flagged for your word — restyling a logo is not the same as
 making it bigger.
 
+Task IDs start at `task-0001` and grow beyond four digits. The task list and
+worker queue follow numeric order, so `task-9999` comes before `task-10000`.
+Existing IDs and their attachment directories keep their original names.
+
 `work` claims open and rejected tasks one at a time. It checks whether the
 fault still reproduces before spending a model call and reports `still-broken`
 when a fix did not take. It never picks up a `proposed` task.

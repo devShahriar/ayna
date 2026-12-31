@@ -3,7 +3,7 @@ import { mkdir, readdir, readFile, writeFile, rm, cp } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 
-import { openDb, appendEvent, pack, unpack, transact } from './db.mjs';
+import { openDb, appendEvent, pack, unpack, transact, TASK_ID_ORDER, TASK_ID_DESC } from './db.mjs';
 
 /**
  * The task store.
@@ -168,7 +168,7 @@ export async function openStore(projectDir, { db: given } = {}) {
   const read = async (id) => hydrate(db.prepare('SELECT * FROM tasks WHERE id = ?').get(id));
 
   async function list(filter = {}) {
-    const rows = db.prepare('SELECT * FROM tasks ORDER BY id ASC').all();
+    const rows = db.prepare(`SELECT * FROM tasks ORDER BY ${TASK_ID_ORDER}`).all();
     const out = [];
     for (const row of rows) {
       const t = hydrate(row);
@@ -225,8 +225,12 @@ export async function openStore(projectDir, { db: given } = {}) {
     // The id and the row are allocated together, so two writers cannot pick the
     // same number — the retry loop the directory-based store needed is gone.
     const id = transact(db, () => {
-      const last = db.prepare("SELECT id FROM tasks ORDER BY id DESC LIMIT 1").get()?.id;
-      const next = `task-${String((last ? Number(last.slice(5)) : 0) + 1).padStart(4, '0')}`;
+      // Keep imported non-task names readable but never allocate from them.
+      const last = db.prepare(`SELECT id FROM tasks
+        WHERE substr(id, 1, 5) = 'task-' AND length(id) > 5 AND substr(id, 6) NOT GLOB '*[^0-9]*'
+        ORDER BY ${TASK_ID_DESC} LIMIT 1`).get();
+      const number = BigInt(last?.id.slice(5) ?? '0') + 1n;
+      const next = `task-${String(number).padStart(4, '0')}`;
       const status = cols.status ?? 'open';
       const keys = ['id', 'created_at', 'updated_at', 'extra', ...Object.keys(cols)];
       const values = [next, now, now, pack(extra), ...Object.values(cols)];
@@ -308,7 +312,7 @@ export async function openStore(projectDir, { db: given } = {}) {
       const candidates = db.prepare(`SELECT id, status, claimed_by, extra FROM tasks
         WHERE (claimed_by IS NULL OR claim_expires_at < ?)
           AND (status IN ('open', 'rejected') OR (status = 'in_progress' AND claimed_by IS NOT NULL))
-        ORDER BY id`).all(now);
+        ORDER BY ${TASK_ID_ORDER}`).all(now);
       for (const row of candidates) {
         if (tried.has(row.id)) continue;
         if (row.status === 'in_progress' && !workerPickup(row)) continue;
