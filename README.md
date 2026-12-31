@@ -266,6 +266,15 @@ making it bigger.
 fault still reproduces before spending a model call and reports `still-broken`
 when a fix did not take. It never picks up a `proposed` task.
 
+If navigation fails, the server returns an error or a sign-in page blocks the
+check, `verify` reports `unknown` and leaves the task unchanged. Before editing,
+`work` defers that task and releases its claim. A deferred attempt counts toward
+`--iterations` and the JSON `worked` count. If the check fails after editing,
+the task stays `applied` and the worker reports `unverified`. Once access is
+restored, run `ayna verify --task task-0001` with the affected task ID to check
+again without repeating the edit. If the target or browser cannot start,
+`work` exits before claiming any tasks.
+
 A worker renews its ten-minute lease during verification and editing. If it
 crashes, the next `ayna work` can recover the task after expiry, even without
 `watchd`. A worker that loses its claim cannot save a result over a later

@@ -142,3 +142,53 @@ describe('acting on the verdicts', () => {
     }
   });
 });
+
+test('unreachable routes never measure stale documents or change pending tasks', async t => {
+  const { verifyTasks } = await import('../src/verify.mjs');
+  const { latestSeq } = await import('../src/db.mjs');
+  const { dir, dispose } = await tempDir();
+  const store = await openStore(dir);
+  t.after(async () => { store.db.close(); await dispose(); });
+  const tasks = [];
+  for (const status of ['open', 'rejected', 'in_progress', 'applied', 'proposed', 'needs_confirmation']) {
+    tasks.push(await store.create({ status, url: '/failed', comment: 'covered: Save' }));
+  }
+  tasks.push(await store.create({ url: '/failed', comment: 'Move Save', fingerprint: { text: 'Save' } }));
+  const before = await store.list();
+  const cursor = latestSeq(store.db);
+  const reads = [];
+  let route;
+  const page = {
+    async goto(url) {
+      route = new URL(url).pathname;
+      if (route === '/failed') throw Error('timeout with private details');
+      return { status: () => 200 };
+    },
+    async waitForLoadState() {},
+    async evaluate() {
+      reads.push(route);
+      return { covered: route === '/broken' ? [{ element: 'button' }] : [] };
+    },
+  };
+  for (const first of ['/clear', '/broken']) {
+    reads.length = 0;
+    const other = first === '/clear' ? '/broken' : '/clear';
+    const control = url => ({ id: url, url, comment: 'covered: Save' });
+    const results = await verifyTasks({
+      context: { pages: () => [page] }, url: 'http://fixture/', tasks: [control(first), ...tasks, control(other)],
+    });
+    assert.deepEqual(reads, [first, other]);
+    assert.equal(results.find(v => v.id === '/clear').verdict, 'gone');
+    assert.equal(results.find(v => v.id === '/broken').verdict, 'reproduces');
+    const failed = results.filter(v => v.id.startsWith('task-'));
+    assert.deepEqual(failed.map(v => v.id), tasks.map(task => task.id));
+    for (const v of failed) {
+      assert.equal(v.verdict, 'unknown');
+      assert.equal(v.unavailable, 'navigation');
+      assert.doesNotMatch(v.why, /private details/);
+    }
+    await applyVerdicts(store, failed);
+    assert.deepEqual(await store.list(), before);
+    assert.equal(latestSeq(store.db), cursor);
+  }
+});

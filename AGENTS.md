@@ -159,7 +159,9 @@ Manually started work stays in progress. Check for partial edits before retrying
 work from an older version with no recorded worker attempt.
 
 `ayna verify` closes tasks whose fault no longer reproduces, including ones
-the user fixed by hand.
+the user fixed by hand. If the page cannot be checked, keep the task pending.
+For `deferred` work, restore access before retrying. For `unverified` work,
+check the existing edit with `ayna verify --task <id>` before editing again.
 
 `ayna events` reads a durable log. A session that starts an hour late still gets
 the whole story; when a reply says `"more": true`, call again from its `cursor`.

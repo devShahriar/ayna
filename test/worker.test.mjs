@@ -237,6 +237,41 @@ async function queue(t) {
   return { dir, db, store, sessions, brain, run, expire };
 }
 
+test('a blocked pre-check consumes one attempt without editing or losing a rejection', async t => {
+  const { store, run, dir } = await queue(t);
+  const first = await store.create({ status: 'rejected' });
+  const second = await store.create({});
+  const verify = async ([task]) => [task.id === first.id
+    ? { id: task.id, verdict: 'unknown', unavailable: 'authentication', why: 'Sign-in required' }
+    : { id: task.id, verdict: 'unknown', why: 'nothing recorded to compare with' }];
+  const result = await run({ limit: 1, verify });
+  assert.equal(result.tasks[0].outcome, 'deferred');
+  assert.equal(result.tasks[0].unavailable, 'authentication');
+  assert.equal(existsSync(path.join(dir, 'starts')), false);
+  const row = await store.get(first.id);
+  assert.equal(row.claimedBy, null);
+  assert.deepEqual(row.history, first.history);
+  assert.equal(row.status, 'rejected');
+  assert.equal((await store.get(second.id)).status, 'open');
+  assert.deepEqual((await run({ verify })).tasks.map(r => r.outcome), ['deferred', 'applied']);
+  assert.equal(await readFile(path.join(dir, 'starts'), 'utf8'), 'x');
+});
+
+test('a blocked post-check reports unverified work without repeating the edit', async t => {
+  const { store, run, dir } = await queue(t);
+  const { id } = await store.create({});
+  const result = await run({ verify: async ([task]) => [task.status === 'in_progress'
+    ? { id, verdict: 'unknown', unavailable: 'navigation', why: 'Navigation failed' }
+    : { id, verdict: 'reproduces' }] });
+  assert.equal(result.tasks[0].outcome, 'unverified');
+  assert.equal(result.tasks[0].why, 'Navigation failed');
+  const row = await store.get(id);
+  assert.equal(row.status, 'applied');
+  assert.equal(row.claimedBy, null);
+  assert.equal((await run()).worked, 0);
+  assert.equal(await readFile(path.join(dir, 'starts'), 'utf8'), 'x');
+});
+
 describe('worker leases', () => {
   for (const sweep of [false, true]) {
     test(`two workers recover one interrupted pickup ${sweep ? 'after sweeping' : 'without a watcher'}`, async t => {
