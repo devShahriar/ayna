@@ -39,7 +39,22 @@ AYNA_SKIP_BROWSER=1 npm test # unit tests only, no Chrome needed
 `test/ux-*.test.mjs` drive a real Chrome — they are slower, and they are where the
 bugs actually get caught, so please keep them passing.
 
-Test files run in parallel, but the tests inside one file run one after another, so
+On pull requests and pushes to `main`, CI also runs the full suite on macOS 15
+arm64 with Node 26 and Google Chrome. The Mac job runs one test file at a time
+to limit simultaneous Chrome launches. To reproduce it on an Apple Silicon Mac
+with Chrome installed in `/Applications`, use Node 26 and run:
+
+```sh
+npm ci
+unset AYNA_SKIP_BROWSER
+AYNA_CHROME_CHANNEL=chrome node --test --test-concurrency=1 test/*.test.mjs
+```
+
+The Chrome sandbox tests launch both a regular browser and a temporary review
+profile. The Linux-only file descriptor check skips on macOS because it uses
+`/proc`.
+
+By default, test files run in parallel, but the tests inside one file run one after another, so
 the slowest file sets the length of the whole run. Keep each browser test file under
 about a minute; when one grows past that, split it by `describe`.
 
