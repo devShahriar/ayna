@@ -44,7 +44,7 @@ jobs:
   macos:
     name: macOS arm64 (Chrome)
     runs-on: macos-15
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       AYNA_CHROME_CHANNEL: chrome
     steps:
@@ -68,7 +68,8 @@ jobs:
             exit 1
           fi
 
-      - run: npm test
+      # Keep independent Chrome sessions from competing across test files on the Mac runner.
+      - run: node --test --test-concurrency=1 test/*.test.mjs
 
   lint:
     runs-on: ubuntu-latest
