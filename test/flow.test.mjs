@@ -233,6 +233,53 @@ describe('flow', { skip: !hasBrowser && 'AYNA_SKIP_BROWSER set' }, () => {
       await dispose();
     }
   });
+
+  test('honors flow.viewport and resets to default viewport on a reused fixed-viewport context', async () => {
+    const { dir, dispose } = await tempDir();
+    try {
+      const site = await appFixture(path.join(dir, 'site'));
+      const server = await serveStatic(site, 4907);
+      const context = await browser.newContext({ viewport: { width: 1200, height: 800 }, deviceScaleFactor: 1 });
+      try {
+        const mobileRecord = await runFlow({
+          browser,
+          context,
+          baseUrl: server.url,
+          outDir: path.join(dir, 'out-mobile'),
+          viewport: { width: 1200, height: 800 },
+          flow: {
+            name: 'mobile viewport override',
+            start: '/',
+            viewport: { width: 390, height: 844 },
+            steps: [{ do: 'expect', text: 'Reports' }],
+          },
+        });
+        assert.equal(mobileRecord.completed, true);
+        const page = context.pages()[0];
+        assert.deepEqual(page.viewportSize(), { width: 390, height: 844 });
+
+        const desktopRecord = await runFlow({
+          browser,
+          context,
+          baseUrl: server.url,
+          outDir: path.join(dir, 'out-desktop'),
+          viewport: { width: 1200, height: 800 },
+          flow: {
+            name: 'default viewport restored',
+            start: '/',
+            steps: [{ do: 'expect', text: 'Reports' }],
+          },
+        });
+        assert.equal(desktopRecord.completed, true);
+        assert.deepEqual(page.viewportSize(), { width: 1200, height: 800 });
+      } finally {
+        await context.close().catch(() => {});
+        await server.close();
+      }
+    } finally {
+      await dispose();
+    }
+  });
 });
 
 describe('qa', { skip: !hasBrowser && 'AYNA_SKIP_BROWSER set' }, () => {

@@ -478,6 +478,7 @@ async function main() {
             profileDir,
             headless: headlessMode(cfg),
             viewport: cfg.viewports[0],
+            followWindow: false,
             browser: browserMode(cfg),
           })
         : null;
@@ -1532,12 +1533,14 @@ async function main() {
 
       const server = await startTarget(cfg);
       // Reuse the saved profile, so a flow behind a login starts signed in.
+      const flowViewport = flow.viewport ?? cfg.viewports[0];
       const profileDir = values['fresh-profile'] ? null : path.join(PROJECT, '.ayna', 'profile');
       const context = profileDir
         ? await openPersistentContext({
             profileDir,
             headless: headlessMode(cfg),
-            viewport: cfg.viewports[0],
+            viewport: flowViewport,
+            followWindow: false,
             browser: browserMode(cfg),
           })
         : null;
@@ -1549,7 +1552,7 @@ async function main() {
         baseUrl: server.url,
         flow,
         outDir,
-        viewport: cfg.viewports[0],
+        viewport: flowViewport,
       });
 
       if (values['keep-open']) {
