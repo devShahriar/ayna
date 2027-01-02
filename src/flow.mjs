@@ -257,17 +257,20 @@ const SEES = (t) => {
 export async function runFlow({ browser, context: providedContext, baseUrl, flow, outDir, viewport }) {
   await mkdir(outDir, { recursive: true });
 
+  const targetViewport = flow.viewport ?? viewport ?? { width: 1440, height: 900 };
   const ownsContext = !providedContext;
   const context =
     providedContext ??
-    (await measuringContext(browser, viewport));
+    (await measuringContext(browser, targetViewport));
 
   await context.addInitScript(PROBE);
   const page = context.pages()[0] ?? (await context.newPage());
   // A flow that names its own size (a phone flow) is run at that size, not the
-  // config's first viewport. Headless by default since #34, so this resizes a
-  // page nobody is watching rather than shrinking it inside a visible window.
-  if (flow.viewport) await page.setViewportSize(flow.viewport);
+  // config's first viewport; a reused fixed-viewport context also resets to
+  // targetViewport so an earlier flow's viewport does not leak into the next.
+  if (providedContext && (flow.viewport || page.viewportSize())) {
+    await page.setViewportSize(targetViewport);
+  }
 
   const consoleErrors = [];
   const pageErrors = [];
